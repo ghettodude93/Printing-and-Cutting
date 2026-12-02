@@ -216,7 +216,9 @@ internal static class PortraitUsb
             {
                 if (!Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113f#example") ||
                     Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113fa#example") ||
-                    !Allowed(Encoding.ASCII.GetBytes("FG\x03")) || Allowed(Encoding.ASCII.GetBytes("FY1\x03")))
+                    !Allowed(Encoding.ASCII.GetBytes("FG\x03")) || Allowed(Encoding.ASCII.GetBytes("FY1\x03")) ||
+                    !Allowed(Encoding.ASCII.GetBytes("TB123,4952,3682,118,-482\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("D5305,3682\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
                     throw new IOException("USB helper fixture failed.");
                 Reply("OK"); return 0;
             }

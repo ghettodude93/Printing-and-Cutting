@@ -15,7 +15,16 @@ let app,browser;
 try{
   const image=path.join(dir,'synthetic.png');
   execFileSync(python,['-c','from PIL import Image; import sys; Image.new("RGB",(315,440),"navy").save(sys.argv[1])',image]);
-  app=createStudio({library:dir,seed:false,status:{available:false},runner:{python},accessEnvironment:{}});
+  const cutterId='baa33ebb118780af90077a44e17900c0';
+  let cutRequests=0;
+  const nativeCutter={available:true,bench:true,
+    discover:async()=>({devices:[{id:cutterId,model:'Portrait 4 fixture'}],bench:true,message:'Fixture ready.'}),
+    session:async(id,_signal,work)=>{
+      assert.equal(id,cutterId);
+      return work({firmware:async()=>'Portrait 4 V0.99',status:async()=>'ready',
+        register:async()=>true,cut:async()=>{cutRequests++;return {observed:true};}});
+    }};
+  app=createStudio({library:dir,seed:false,status:{available:false},runner:{python},accessEnvironment:{},nativeCutter});
   const host=await app.listen(0);
   const {id,cards}=app.store.createDeck({name:'Browser QA'},[{name:'Synthetic card',quantity:7}]);
   app.store.addVersion(cards[0].id,{image_path:image,summary:{name:'Synthetic card'}});
@@ -57,8 +66,28 @@ try{
   await openPrint();
   await page.getByText('physical calibration required',{exact:false}).waitFor();
   assert.equal(await mode.inputValue(),'cut');
+  page.on('dialog',dialog=>dialog.accept(dialog.type()==='prompt'?
+    (dialog.message().includes('largest absolute')?'0.1':'Fixture edges and alignment measured'):''));
+  await page.getByText('Calibration and validation',{exact:true}).click();
+  await page.getByRole('button',{name:'Find Portrait 4 USB interfaces'}).click();
+  await page.getByRole('button',{name:'Check firmware and readiness'}).click();
+  await page.getByText('Portrait 4 V0.99 · ready',{exact:true}).waitFor();
+  await page.locator('[name=cut_native]').check();
+  await page.locator('[name=cut_layout]').selectOption('custom');
+  await page.locator('[name=cut_capacity]').fill('1');
+  await page.locator('[name=page_range]').fill('1');
+  await page.locator('#print-form [type=submit]').click();
+  await page.getByRole('button',{name:'Confirm printed',exact:true}).click();
+  await page.getByRole('button',{name:'Confirm loaded and oriented',exact:true}).click();
+  await page.getByRole('button',{name:'Native registration only',exact:true}).click();
+  await page.getByText(/Optical registration acknowledged/).waitFor();
+  assert.equal(cutRequests,0);
+  await page.getByRole('button',{name:'Native trial cut',exact:true}).click();
+  await page.getByRole('button',{name:'Record measured cut',exact:true}).click();
+  await page.getByText(/cut complete \(operator confirmed\)/).waitFor();
+  assert.equal(cutRequests,1);
   assert.deepEqual(browserErrors,[]);
-  console.log('Print & Cut Edge workflow passed.');
+  console.log('Print & Cut Edge workflow passed, including native queue controls against a protocol fixture.');
 }finally{
   if(browser)await browser.close();
   if(app)await app.close();

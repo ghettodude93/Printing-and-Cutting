@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {printCount,printPageRange} from './printing.mjs';
+import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -58,8 +59,14 @@ function settingsOf(s){
     ['firmware',s.cut_firmware??''],['driver',s.cut_driver??''],['mat',s.cut_mat??''],
     ['tool',s.cut_tool??''],['tool_settings',s.cut_tool_settings??''],['calibration',s.cut_calibration_ref??''],
   ].map(([key,value])=>[key,text(value,key)]));
-  return {paper,landscape,card_width,card_height,radius,bleed,gap,inset,arm,stroke,edge_margins,orientation,
+  const config={paper,landscape,card_width,card_height,radius,bleed,gap,inset,arm,stroke,edge_margins,orientation,
     face_mode,duplex_edge,duplex_x,duplex_y,quality,profile};
+  if(s.cut_native===true){
+    if(!isDeviceId(profile.cutter)||!profile.firmware)throw Error('Probe the Portrait 4 first to record its USB identity and firmware.');
+    config.native={protocol:PORTRAIT_PROTOCOL,...nativeTool({force:Number(s.cut_native_force??10),
+      speed:Number(s.cut_native_speed??4),passes:Number(s.cut_native_passes??1)})};
+  }
+  return config;
 }
 
 function sheetGeometry(config){

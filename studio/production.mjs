@@ -1,14 +1,11 @@
 import {createHash} from 'node:crypto';
-import {execFile} from 'node:child_process';
 import {createReadStream} from 'node:fs';
-import path from 'node:path';
-import {promisify} from 'node:util';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
+import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
 const simulatedDevice = 'portrait-4-simulation';
-const run = promisify(execFile);
 const commandDeadlineMs = 5000;
 
 export function requireLocalProduction(req,origin,publicMode){
@@ -36,26 +33,6 @@ export class SimulationTransport{
   }
 }
 
-export async function windowsPortraitStatus(){
-  if(process.platform!=='win32')return {available:false,motion:false,message:'Windows USB diagnostics require Windows.'};
-  // Only PnP inventory. The helper never opens the USB interface or sends motion.
-  const script=`$ErrorActionPreference='Stop'
-    $ids=@(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object InstanceId -Like 'USB\\VID_0B4D&PID_113F*' |
-      Where-Object { $_.InstanceId -match '^USB\\\\VID_0B4D&PID_113F\\\\' } | Select-Object -ExpandProperty Status)
-    ConvertTo-Json -Compress -InputObject $ids`;
-  try{
-    const powershell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-    const {stdout}=await run(powershell,['-NoProfile','-NonInteractive','-Command',script],
-      {windowsHide:true,timeout:10000,maxBuffer:12000});
-    const statuses=JSON.parse(stdout);
-    return {available:statuses.length>0,motion:false,devices:statuses.length,message:statuses.length
-      ? 'Portrait 4 USB identity detected. Native registration and cutting require bench verification.'
-      : 'No Portrait 4 USB identity detected. Connect it over USB and retry.'};
-  }catch{
-    return {available:false,motion:false,message:'Windows PnP inventory could not be queried. Check Device Manager for USB VID 0B4D / PID 113F.'};
-  }
-}
-
 async function bounded(operation){
   const controller=new AbortController();
   let timer;
@@ -67,9 +44,13 @@ async function bounded(operation){
 }
 
 export class Production{
-  constructor(store){
+  constructor(store,native=null){
     this.store=store;
+    this.native=native;
     this.locked=false;
+    this.activeNative=null;
+    this.probeAbort=null;
+    this.closing=false;
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS cut_validations(signature TEXT PRIMARY KEY,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cut_batches(id TEXT PRIMARY KEY,label TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -79,6 +60,11 @@ export class Production{
         changed_at TEXT NOT NULL,sim_status TEXT,PRIMARY KEY(batch_id,number));
       CREATE TABLE IF NOT EXISTS cut_events(event_id INTEGER PRIMARY KEY,batch_id TEXT NOT NULL,number INTEGER NOT NULL,
         event TEXT NOT NULL,time TEXT NOT NULL,detail TEXT);
+      CREATE TABLE IF NOT EXISTS cut_native_jobs(id INTEGER PRIMARY KEY,batch_id TEXT NOT NULL,number INTEGER NOT NULL,
+        signature TEXT NOT NULL,device TEXT NOT NULL,firmware TEXT NOT NULL,protocol TEXT NOT NULL,mode TEXT NOT NULL,
+        path_count INTEGER NOT NULL,status TEXT NOT NULL,detail TEXT,measured_error REAL,changed_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS cut_native_sheet ON cut_native_jobs(batch_id,number,id);
+      CREATE INDEX IF NOT EXISTS cut_native_evidence ON cut_native_jobs(signature,status);
     `);
   }
 
@@ -91,6 +77,13 @@ export class Production{
     }
     const record={...trialEvidence(evidence),signature:plan.signature,paper:plan.paper,capacity:plan.capacity,
       settings:plan.settings,custom_placements:plan.custom_placements,date:at()};
+    if(plan.settings.native){
+      const {count}=this.store.get(`SELECT count(*) AS count FROM
+        (SELECT DISTINCT batch_id,number FROM cut_native_jobs WHERE signature=? AND status='measured'
+          AND protocol=? AND path_count>=?)`,plan.signature,PORTRAIT_PROTOCOL,plan.capacity);
+      if(count<record.trials)throw Error('Record measured native results for the requested number of full trial sheets with this exact layout.');
+      record.native=true;
+    }
     this.store.run('INSERT INTO cut_validations(signature,data) VALUES(?,?) ON CONFLICT(signature) DO UPDATE SET data=excluded.data',
       record.signature,JSON.stringify(record));
     return record;
@@ -126,8 +119,10 @@ export class Production{
 
   detail(id){
     const {scope,validation,...batch}=this.batch(id);
-    return {...batch,validation:validation?JSON.parse(validation).kind:null,
-      sheets:this.store.all('SELECT number,front,back,front_output,back_output,state,changed_at,sim_status FROM cut_sheets WHERE batch_id=? ORDER BY number',id)};
+    return {...batch,validation:validation?JSON.parse(validation).kind:null,nativeBench:this.native?.bench===true,
+      sheets:this.store.all(`SELECT s.number,s.front,s.back,s.front_output,s.back_output,s.state,s.changed_at,s.sim_status,
+        (SELECT j.detail FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_detail
+        FROM cut_sheets s WHERE batch_id=? ORDER BY number`,id)};
   }
 
   sheet(id,number){
@@ -143,12 +138,12 @@ export class Production{
   }
 
   change(id,n,{action,confirm}){
-    if(this.locked)throw Error('Wait for the cutter simulation to finish.');
+    if(this.locked||this.activeNative)throw Error('Wait for the current cutter operation to finish.');
     const transitions={printed:{from:['export-ready','reprinted'],to:'printed-confirmed'},
       loaded:{from:['printed-confirmed'],to:'ready-to-cut'},skip:{from:['export-ready','printed-confirmed','ready-to-cut','reprinted'],to:'skipped'},
       inspected:{from:['ready-to-cut'],to:'completed-operator'},
-      uncertain:{from:['ready-to-cut'],to:'inspection-required'},
-      reprint:{from:['printed-confirmed','ready-to-cut','skipped','export-ready','inspection-required'],to:'reprinted'}};
+      uncertain:{from:['ready-to-cut','native-await-inspection'],to:'inspection-required'},
+      reprint:{from:['printed-confirmed','ready-to-cut','native-registered','skipped','export-ready','inspection-required'],to:'reprinted'}};
     if(confirm!==true||typeof action!=='string'||!Object.hasOwn(transitions,action))throw Error('Confirm the requested sheet action.');
     this.store.transaction(()=>{
       const {state}=this.sheet(id,n);
@@ -161,12 +156,122 @@ export class Production{
   }
 
   recover(){
-    this.store.run("UPDATE cut_sheets SET sim_status='simulation interrupted' WHERE sim_status IN ('simulating registration','simulating cut')");
+    this.store.transaction(()=>{
+      this.store.run("UPDATE cut_sheets SET sim_status='simulation interrupted' WHERE sim_status IN ('simulating registration','simulating cut')");
+      this.store.run("UPDATE cut_sheets SET state='inspection-required',changed_at=? WHERE state IN ('native-registering','native-cutting')",at());
+      this.store.run("UPDATE cut_native_jobs SET status='interrupted',detail='Card Studio restarted during native motion. Inspect the sheet and cutter.',changed_at=? WHERE status IN ('registering','cutting')",at());
+    },{immediate:true});
+  }
+
+  async probe(device){
+    if(this.closing||!isDeviceId(device)||!this.native?.available)throw Error('Select an available Portrait 4 interface.');
+    if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
+    const abort=new AbortController();
+    this.probeAbort=abort;
+    try{
+      return await this.native.session(device,abort.signal,async protocol=>{
+        const firmware=await protocol.firmware(),status=await protocol.status();
+        return {device,firmware,status};
+      });
+    }finally{this.probeAbort=null;}
+  }
+
+  nativeQualified(job){
+    return Boolean(this.store.get(`SELECT 1 FROM cut_native_jobs WHERE device=? AND firmware=?
+      AND protocol=? AND status='measured' AND mode='trial' AND path_count=1 LIMIT 1`,job.device,job.firmware,PORTRAIT_PROTOCOL));
+  }
+
+  beginNative(id,n,request,job){
+    const {confirm,mode}=request;
+    if(this.closing||!this.native?.bench)throw Error('Physical motion requires locally enabling the Portrait 4 bench gate.');
+    if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
+    if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
+    const qualified=this.nativeQualified(job);
+    if(mode==='trial'&&!qualified&&(job.paths.length!==1||job.tool.passes!==1))
+      throw Error('Qualify the cutter first with one card and a single-pass trial.');
+    if(mode==='cut'&&(!qualified||!this.validations().some(r=>r.native===true&&r.signature===job.signature)))
+      throw Error('Production cutting requires a measured cutter qualification and native validation for this exact layout.');
+    const attempt=this.store.transaction(()=>{
+      const sheet=this.sheet(id,n);
+      if(!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
+      if(mode==='trial'&&!qualified&&sheet.state!=='native-registered')
+        throw Error('Run a successful registration-only scan on this sheet before the first test cut.');
+      if(this.store.get("SELECT 1 FROM cut_sheets WHERE state IN ('native-registering','native-cutting') LIMIT 1"))
+        throw Error('Another physical cutter job is active in this library.');
+      const result=this.store.run(`INSERT INTO cut_native_jobs(batch_id,number,signature,device,firmware,protocol,
+        mode,path_count,status,changed_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,n,job.signature,job.device,
+        job.firmware,PORTRAIT_PROTOCOL,mode,job.paths.length,'registering',at());
+      this.store.run("UPDATE cut_sheets SET state='native-registering',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
+      this.event(id,n,'native-registering',mode);
+      return result.lastInsertRowid;
+    },{immediate:true});
+    const current={id,n,abort:new AbortController()};
+    this.activeNative=current;
+    const update=(state,status,detail)=>this.store.transaction(()=>{
+      const sheet=this.sheet(id,n);
+      if(!['native-registering','native-cutting'].includes(sheet.state))throw Error('The physical queue claim was lost.');
+      this.store.run('UPDATE cut_sheets SET state=?,changed_at=? WHERE batch_id=? AND number=?',state,at(),id,n);
+      this.store.run('UPDATE cut_native_jobs SET status=?,detail=?,changed_at=? WHERE id=?',status,detail,at(),attempt);
+      this.event(id,n,state,detail);
+    },{immediate:true});
+    const timer=setTimeout(()=>current.abort.abort(Error('The native cutter job timed out.')),240000);
+    current.done=(async()=>{
+      try{
+        const result=await this.native.session(job.device,current.abort.signal,async protocol=>{
+          if(!await protocol.register(job,mode==='scan'))return 'failed';
+          this.event(id,n,'native-registration-success');
+          if(mode==='scan')return 'registered';
+          current.abort.signal.throwIfAborted();
+          update('native-cutting','cutting','Registration acknowledged. Cutting the saved sheet paths.');
+          const cut=await protocol.cut(job,(index,pass)=>this.store.run('UPDATE cut_native_jobs SET detail=? WHERE id=?',
+            `Controller returned to ready after path ${index}, pass ${pass}.`,attempt));
+          return cut.observed?'inspect':'unconfirmed';
+        });
+        current.abort.signal.throwIfAborted();
+        if(result==='registered')update('native-registered','registered','Optical registration acknowledged. No cut was issued.');
+        else if(result==='failed')update('inspection-required','registration-failed','Registration failed. Inspect the sheet before retrying.');
+        else if(result==='inspect')update('native-await-inspection','await-inspection','Controller reported motion then ready. Inspect the physical cuts before recording completion.');
+        else update('inspection-required','unconfirmed','Motion was not observed for a command block. Remaining moves were withheld. Inspect the cutter and sheet.');
+      }catch(error){
+        const note=current.abort.signal.aborted?
+          'Host operation cancelled or timed out. The cutter may continue executing queued motion. Inspect it before continuing.':
+          String(error.message).slice(0,230)+' Inspect the cutter before continuing.';
+        try{update('inspection-required','interrupted',note);}catch{/* Another process recovered this claim. */}
+      }finally{clearTimeout(timer);this.activeNative=null;}
+    })();
+    return this.detail(id);
+  }
+
+  cancelNative(id,n,confirm){
+    if(confirm!==true||this.activeNative?.id!==id||this.activeNative.n!==n)throw Error('This native operation is no longer active.');
+    this.activeNative.abort.abort();
+    return this.detail(id);
+  }
+
+  measureNative(id,n,{confirm,trimError,notes}){
+    if(this.activeNative||confirm!==true||!Number.isFinite(trimError)||trimError<0||trimError>.25||
+      typeof notes!=='string'||!notes.trim()||notes.length>240)throw Error('Confirm inspection and enter the measured trim error (0–0.25 mm) and notes.');
+    this.store.transaction(()=>{
+      if(this.sheet(id,n).state!=='native-await-inspection')throw Error('No native cut is awaiting physical inspection.');
+      const job=this.store.get("SELECT id FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
+      if(!job)throw Error('Native attempt could not be verified.');
+      this.store.run("UPDATE cut_native_jobs SET status='measured',measured_error=?,detail=?,changed_at=? WHERE id=?",trimError,notes.trim(),at(),job.id);
+      this.store.run("UPDATE cut_sheets SET state='completed-operator',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
+      this.event(id,n,'native-inspection-measured',notes.trim());
+    },{immediate:true});
+    return this.detail(id);
+  }
+
+  async close(){
+    this.closing=true;
+    this.probeAbort?.abort();
+    const current=this.activeNative;
+    if(current){current.abort.abort();await current.done;}
   }
 
   async simulate(id,n,{confirm,device=simulatedDevice,outcome='success'},transport=null,job=null){
     if(confirm!==true||device!==simulatedDevice||!['success','marks-missing','disconnect'].includes(outcome))throw Error('Confirm the requested Portrait 4 simulation.');
-    if(this.locked)throw Error('Another cutter simulation is running.');
+    if(this.locked||this.activeNative||this.probeAbort)throw Error('Another cutter operation is running.');
     const sheet=this.sheet(id,n);
     if(sheet.state!=='ready-to-cut')throw Error('Confirm printing and loading this sheet before simulation.');
     if(sheet.sim_status?.startsWith('simulated cut complete'))throw Error('This sheet already has a completed simulation.');

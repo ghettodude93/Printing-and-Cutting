@@ -1,4 +1,5 @@
-const labels=['export-ready','partial-export','printed-confirmed','ready-to-cut','reprinted','skipped','completed-operator','inspection-required'];
+const labels=['export-ready','partial-export','printed-confirmed','ready-to-cut','reprinted','skipped','completed-operator','inspection-required',
+  'native-registered','native-registering','native-cutting','native-await-inspection'];
 const formState=new WeakMap();
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const select=(name,label,values)=>`<label>${label}<select name="${name}">${values.map(([value,title])=>
@@ -19,7 +20,7 @@ export function cutOptions(){
     <label class="checkbox-label"><input type="checkbox" data-cut-remember> Remember production mode</label>
   </div>
   <fieldset class="cut-options" data-cut-options hidden disabled><legend>Automated Print &amp; Cut</legend>
-    <p class="field-hint">Native motion awaits Portrait 4 bench verification. Registration layouts and PDFs can be tested with your hardware. Print at Actual Size / 100%. Disable scaling and borderless expansion.</p>
+    <p class="field-hint">Print at Actual Size / 100%. Disable scaling and borderless expansion. Native cutting requires local bench qualification and measured validation for the exact layout.</p>
     <div class="print-settings-grid">
       ${select('cut_layout','Cards per sheet',[
         ['auto','Automatic — Maximum validated capacity'],['6','6 cards per sheet'],['7','7 cards per sheet'],
@@ -76,8 +77,19 @@ export function cutOptions(){
         ${field('cut_calibration_ref','Calibration date / measurements reference')}
       </div>
       <button type="button" class="button" data-action="cut-save-profile">Save material and calibration settings</button>
-      <button type="button" class="button" data-action="cut-devices">Check Windows USB connection</button>
+      <button type="button" class="button" data-action="cut-printers">Find Windows print queues</button>
+      <label data-cut-printer-select hidden>Print queue<select data-cut-printers></select></label>
+      <p data-cut-printer-status role="status"></p>
+      <button type="button" class="button" data-action="cut-devices">Find Portrait 4 USB interfaces</button>
+      <label data-portrait-select hidden>Portrait 4<select data-portrait-devices></select></label>
+      <button type="button" class="button" data-action="cut-probe" hidden>Check firmware and readiness</button>
       <p data-cut-device role="status"></p>
+      <label class="checkbox-label"><input type="checkbox" name="cut_native"> Associate this layout with the probed Portrait 4 and native tool settings</label>
+      <div class="print-settings-grid" data-native-tool>
+        ${numeric('cut_native_force','Native force',10,1,20,1)}
+        ${numeric('cut_native_speed','Native speed',4,1,10,1)}
+        ${numeric('cut_native_passes','Native passes',1,1,2,1)}
+      </div>
       <div class="print-settings-grid">
         ${numeric('cut_trials','Consecutive successful physical sheets',3,3,100,1)}
         ${numeric('cut_trim_error','Largest trim error · mm',.25,0,.25)}
@@ -131,10 +143,11 @@ export function syncCutForm(form){
   const duplex=form.elements.face_mode.value==='duplex';
   form.querySelector('[data-cut-duplex-proof]').hidden=!duplex;
   form.elements.cut_duplex_proof.disabled=!duplex;
+  form.querySelector('[data-native-tool]').hidden=!form.elements.cut_native.checked;
 }
 
 function savable(control){
-  return /^cut_(material|sku|printer|printer_settings|cutter|firmware|driver|mat|tool|tool_settings|calibration_ref|margin_(left|right|top|bottom)|duplex_[xy]|inset|arm|stroke)$/.test(control?.name??'');
+  return /^cut_(material|sku|printer|printer_settings|cutter|firmware|driver|mat|tool|tool_settings|calibration_ref|margin_(left|right|top|bottom)|duplex_[xy]|inset|arm|stroke|native(?:_force|_speed|_passes)?)$/.test(control?.name??'');
 }
 
 function profiles(){
@@ -156,7 +169,10 @@ function loadProfile(form,name){
   if(!record)return;
   for(const [key,value] of Object.entries(record.settings)){
     const input=form.elements[key];
-    if(savable(input))input.value=value;
+    if(savable(input)){
+      if(input.type==='checkbox')input.checked=value===true;
+      else input.value=value;
+    }
   }
   form.elements.cut_profile_name.value=name;
   save(profilePreference,JSON.stringify({...data,active:name}));
@@ -164,6 +180,13 @@ function loadProfile(form,name){
 
 export function cutChange(form,target){
   if(target.matches('[data-cut-profiles]'))loadProfile(form,target.value);
+  if(target.matches('[data-cut-printers]')){
+    const selected=target.selectedOptions[0];
+    if(selected?.value){
+      form.elements.cut_printer.value=selected.value;
+      form.querySelector('[data-cut-printer-status]').textContent='Use this queue in the PDF print dialog · '+selected.dataset.driver;
+    }
+  }
   if(target.name==='cut_preset' && target.value!=='custom'){
     form.elements.cut_radius.value=target.value==='traditional'?3:2.5;
   }
@@ -178,6 +201,7 @@ export function collectCutSettings(form,values){
   values.paper=form.elements.cut_paper.value;
   values.cut_landscape=form.elements.cut_landscape.checked;
   values.cut_calibration=form.elements.cut_calibration.checked;
+  values.cut_native=form.elements.cut_native.checked;
   values.cut_duplex_proof=!form.elements.cut_duplex_proof.disabled&&form.elements.cut_duplex_proof.checked;
   if(values.cut_positions?.trim())values.cut_placements=values.cut_positions.trim().split(/\r?\n/).map(line=>{
     const values=line.split(',').map(part=>part.trim());
@@ -234,8 +258,13 @@ export function renderCutPreview(form,p,preview,requested){
 }
 
 export async function openCutBatch(form,api,id){
+  if(!form?.isConnected)return;
+  const model=formState.get(form);
+  clearTimeout(model.batchTimer);
+  const request=Symbol();
+  model.batchRequest=request;
   const batch=await api('/api/production/batch/'+id);
-  if(!form.isConnected)return;
+  if(!form.isConnected||model.batchRequest!==request)return;
   const area=form.querySelector('[data-cut-batch]');
   area.closest('details').open=true;
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
@@ -253,23 +282,36 @@ export async function openCutBatch(form,api,id){
         data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}">${title}</button>`;
       const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
         labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
+      const nativeReady=batch.nativeBench&&batch.nativeConfigured&&['ready-to-cut','native-registered'].includes(s.state);
       return `<li><strong>Sheet ${s.number}</strong> · ${status}
         ${page(s.front,s.front_output,'First side')}${page(s.back,s.back_output,'Reverse side')}
         ${s.front_output?` <a href="/api/production/paths/${escape(id)}/${s.number}">Diagnostic cut paths</a>`:''}
         <div>${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
         ${s.state==='printed-confirmed'?button('loaded','Confirm loaded and oriented'):''}
         ${s.state==='ready-to-cut'&&!s.sim_status?.startsWith('simulated cut complete')?button('simulate','Simulate Scan &amp; Cut'):''}
+        ${nativeReady?button('native-scan','Native registration only')+button('native-trial','Native trial cut')+
+          (batch.nativeValidated?button('native-cut','Native Scan &amp; Cut'):''):''}
+        ${['native-registering','native-cutting'].includes(s.state)?button('native-cancel','Stop sending cutter commands'):''}
+        ${s.state==='native-await-inspection'?button('native-inspect','Record measured cut')+button('uncertain','Mark physical result uncertain'):''}
         ${s.state==='ready-to-cut'?button('inspected','Record a completed physical cut')+button('uncertain','Mark physical result uncertain'):''}
-        ${['export-ready','printed-confirmed','ready-to-cut','skipped','inspection-required'].includes(s.state)?button('reprint','Reprint original PDF'):''}
+        ${['export-ready','printed-confirmed','ready-to-cut','native-registered','skipped','inspection-required'].includes(s.state)?button('reprint','Reprint original PDF'):''}
         ${['export-ready','printed-confirmed','ready-to-cut','reprinted'].includes(s.state)?button('skip','Skip sheet'):''}
-        ${s.sim_status?`<span role="status">${escape(s.sim_status)}</span>`:''}</div></li>`;
+        ${s.sim_status?`<p>${escape(s.sim_status)}</p>`:''}
+        ${s.native_detail?`<p>${escape(s.native_detail)}</p>`:''}</div></li>`;
     }).join('')}</ol>`;
+  if(batch.sheets.some(s=>['native-registering','native-cutting'].includes(s.state))){
+    model.batchTimer=setTimeout(()=>{
+      if(form.isConnected&&model.batchRequest===request)openCutBatch(form,api,id).catch(error=>{
+        if(form.isConnected)area.textContent=error.message;
+      });
+    },1200);
+  }
 }
 
 export async function cutAction(form,button,{api,settings,validationUrl,refresh,toast}){
   switch(button.dataset.action){
     case 'cut-save-profile':{
-      const profile=Object.fromEntries(Array.from(form.elements).filter(savable).map(el=>[el.name,el.value]));
+      const profile=Object.fromEntries(Array.from(form.elements).filter(savable).map(el=>[el.name,el.type==='checkbox'?el.checked:el.value]));
       const name=form.elements.cut_profile_name.value.trim(),data=profiles();
       if(!name||name.length>80)throw Error('Use a profile name between 1 and 80 characters.');
       const items=data.items.filter(item=>item.name!==name);
@@ -280,7 +322,30 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
     }
     case 'cut-devices':{
       const status=await api('/api/production/devices',{method:'POST',body:{}});
-      form.querySelector('[data-cut-device]').textContent=status.message;break;
+      const select=form.querySelector('[data-portrait-devices]');
+      select.replaceChildren(...status.devices.map(d=>new Option(d.model+' · '+d.id.slice(0,8),d.id)));
+      form.querySelector('[data-portrait-select]').hidden=!status.devices.length;
+      form.querySelector('[data-action=cut-probe]').hidden=!status.devices.length;
+      form.querySelector('[data-cut-device]').textContent=status.message+(status.bench?' Local bench gate is enabled.':' Physical motion is disabled.');
+      break;
+    }
+    case 'cut-printers':{
+      const {printers}=await api('/api/production/printers',{method:'POST',body:{}});
+      const select=form.querySelector('[data-cut-printers]');
+      select.replaceChildren(new Option('Choose a print queue',''),...printers.map(printer=>{
+        const item=new Option(printer.name,printer.name);item.dataset.driver=printer.driver;return item;
+      }));
+      form.querySelector('[data-cut-printer-select]').hidden=!printers.length;
+      form.querySelector('[data-cut-printer-status]').textContent=printers.length?'Select the queue you will use in the PDF print dialog.':'No Windows print queues are available.';
+      break;
+    }
+    case 'cut-probe':{
+      const device=form.querySelector('[data-portrait-devices]').value;
+      const {firmware,status}=await api('/api/production/probe',{method:'POST',body:{device}});
+      form.elements.cut_cutter.value=device;
+      form.elements.cut_firmware.value=firmware;
+      form.querySelector('[data-cut-device]').textContent=firmware+' · '+status;
+      await refresh();break;
     }
     case 'cut-validate':{
       const e=form.elements;
@@ -292,6 +357,27 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
     case 'cut-batch':await openCutBatch(form,api,button.dataset.batch);break;
     case 'cut-sheet':{
       const {batch,sheet,transition:action}=button.dataset;
+      if(action.startsWith('native-')){
+        let route='native',body={confirm:true};
+        if(action==='native-cancel'){
+          route=action;
+          if(!window.confirm('Stop sending commands? The cutter may finish queued movement. Use the machine controls if it must stop.'))return;
+        }else if(action==='native-inspect'){
+          route=action;
+          const error=window.prompt('Measure the largest absolute trim error in mm. Enter a value from 0 to 0.25 only if every cut is complete.');
+          if(!error?.trim())return;
+          const notes=window.prompt('Record measured dimensions and any alignment observations.');
+          if(!notes?.trim())return;
+          body={...body,trimError:Number(error),notes};
+        }else{
+          body.mode=action.slice(7);
+          const instruction=body.mode==='scan'?'Remove the blade before the first registration-only bench check.':
+            'Verify the fitted blade, manual depth and saved tool settings before cutting.';
+          if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded and oriented on the mat. Clear the cutter's travel area. ${instruction}`))return;
+        }
+        await api(`/api/production/${route}/${batch}/${sheet}`,{method:'POST',body});
+        await openCutBatch(form,api,batch);break;
+      }
       if(action==='reprint'&&!window.confirm('Confirm the previous physical sheet is removed from this batch. Then print the original page links for this sheet.'))return;
       if(action==='inspected'&&!window.confirm('Confirm you physically inspected this sheet and completed its cut in the cutter workflow.'))return;
       await api(`/api/production/${action==='simulate'?'simulate':'sheet'}/${batch}/${sheet}`,

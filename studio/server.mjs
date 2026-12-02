@@ -18,7 +18,10 @@ import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
 import {planCut,fingerprint,simulationJob} from './print-cut.mjs';
-import {Production,artifactHash,requireLocalProduction,windowsPortraitStatus} from './production.mjs';
+import {Production,artifactHash,requireLocalProduction} from './production.mjs';
+import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
+import {pythonExecutable} from './python-runtime.mjs';
+import {windowsPrinters} from './windows-printers.mjs';
 import {ArtworkLibrary} from './artwork-library.mjs';import {ART_UPLOAD_BODY_LIMIT} from './uploaded-art.mjs';
 import {ArtStyles} from './art-styles.mjs';
 import {FrameStudio,FRAME_LAYOUTS} from './frame-studio.mjs';
@@ -28,14 +31,13 @@ import {remoteAccess} from './remote-access.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const run = promisify(execFile);
-const configuredPython = () => process.env.CARDFORGE_PYTHON || 'python3';
 const MIME = { '.pdf':'application/pdf','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.json':'application/json','.zip':'application/zip' };
 class HttpError extends Error { constructor(status,message,details){super(message);this.status=status;this.details=details;} }
 
 export function createStudio(options = {}) {
   const access=remoteAccess(options.accessEnvironment||process.env);
   const root = options.root || ROOT;
-  const runner={...options.runner,python:options.runner?.python||configuredPython()};
+  const runner={...options.runner,python:options.runner?.python||pythonExecutable(root)};
   const store = options.store || new Store(options.library || process.env.CARD_STUDIO_LIBRARY || path.join(root,'library'),{recover:false});
   if(options.seed !== false&&process.env.CARD_STUDIO_SEED!=='0')store.seed(root);
   const queue = new JobQueue(store,root,runner);
@@ -52,16 +54,17 @@ export function createStudio(options = {}) {
   official=new OfficialPrintings(store,{fetcher:options.officialFetcher,notify,python:runner.python});
   store.artSets.externalBusy=deckId=>[...official.locks].some(cardId=>store.get('SELECT deck_id FROM cards WHERE id=?',cardId)?.deck_id===deckId)?'Wait for this deck’s artwork download to finish before switching artwork sets.':'';
   const artworkLibrary=new ArtworkLibrary(store,root,queue,frames,artStyles,notify);
-  const borders=new BorderFinish(store,root,{python:options.runner?.python||process.env.CARDFORGE_PYTHON||'python3'});
+  const borders=new BorderFinish(store,root,{python:runner.python});
   const quality=new CardQuality(store,root,{notify,python:runner.python});
   const reconstruction=new Reconstruction(store,official,root,{notify,python:runner.python});
   official.reconstruction=reconstruction;
   const printing=new PrintStudio(store,official,borders);
   const printHistory=new PrintHistory(store,borders);
-  const production=new Production(store);
+  const nativeCutter=options.nativeCutter??windowsPortrait(root);
+  const production=new Production(store,nativeCutter);
   const checkedCutFiles=new Map();
   const publicMode=Boolean((options.accessEnvironment||process.env).CARD_STUDIO_PUBLIC_URL);
-  const framePreview=new DeckFramePreview(store,root,frames,borders,{python:options.runner?.python||process.env.CARDFORGE_PYTHON||'python3'});
+  const framePreview=new DeckFramePreview(store,root,frames,borders,{python:runner.python});
   const chat=new StudioChat(store,root,{queue,frames,artStyles},notify,runner);
   const send = (res,status,data) => { res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data)); };
   function file(res,filename,attachment,member=null,range=null) {
@@ -94,7 +97,7 @@ export function createStudio(options = {}) {
     const saved=JSON.parse(fs.readFileSync(input,'utf8')),filename=path.join(directory,exportId+(saved.plan?.packaging==='per_page'?'.zip':'.pdf'));
     if(!fs.existsSync(filename))throw new HttpError(404,'Print export not found.');
     if(saved.plan?.packaging==='per_page'&&!Array.isArray(saved.pages)){
-      const {stdout}=await run(options.runner?.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(root,'studio/print_deck.py'),'--list-pages',filename],{timeout:30000,maxBuffer:1000000});
+      const {stdout}=await run(runner.python,[path.join(root,'studio/print_deck.py'),'--list-pages',filename],{timeout:30000,maxBuffer:1000000});
       saved.pages=JSON.parse(stdout);fs.writeFileSync(input,JSON.stringify(saved));
     }
     return {saved,filename};
@@ -170,7 +173,7 @@ export function createStudio(options = {}) {
     const temporary=cut?path.join(directory,exportId+'.pending.json'):input;
     try{
       fs.writeFileSync(temporary,JSON.stringify(saved));
-      const {stdout}=await run(options.runner?.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(root,'studio/print_deck.py'),temporary,output],{timeout:180000,maxBuffer:1000000});
+      const {stdout}=await run(runner.python,[path.join(root,'studio/print_deck.py'),temporary,output],{timeout:180000,maxBuffer:1000000});
       if(split)saved.pages=JSON.parse(stdout).pages;
       if(cut){
         if(sourceFingerprint!==printHistory.fingerprint(resolved,plan))throw new HttpError(409,'A print input changed while the PDF was being rendered. Export again.');
@@ -234,13 +237,23 @@ export function createStudio(options = {}) {
       if(parts[0]==='api'&&parts[1]==='production'){
         const [,,action,batchId,sheetNumber]=parts;
         if(req.method==='POST')requireLocalProduction(req,url.origin,publicMode);
+        if(action==='printers'&&parts.length===3&&req.method==='POST'){
+          await body(req);
+          return send(res,200,{printers:await windowsPrinters()});
+        }
         if(action==='devices'&&parts.length===3&&req.method==='POST'){
           await body(req);
-          return send(res,200,await windowsPortraitStatus());
+          return send(res,200,await nativeCutter.discover());
+        }
+        if(action==='probe'&&parts.length===3&&req.method==='POST'){
+          const {device}=await body(req);
+          return send(res,200,await production.probe(device));
         }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-          return send(res,200,{...batch,...printDownloadInfo(batchId,saved)});
+          const nativeConfigured=Boolean(saved.plan.settings.native);
+          return send(res,200,{...batch,...printDownloadInfo(batchId,saved),nativeBench:batch.nativeBench&&!publicMode,
+            nativeConfigured,nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
         }
         if(action==='paths'&&parts.length===5&&req.method==='GET'){
           const sheet=production.sheet(batchId,Number(sheetNumber));
@@ -258,6 +271,14 @@ export function createStudio(options = {}) {
             if(action==='simulate')job=simulationJob(saved.plan,n);
           }
           return send(res,200,action==='sheet'?production.change(batchId,n,request):await production.simulate(batchId,n,request,null,job));
+        }
+        if(parts.length===5&&req.method==='POST'&&['native','native-cancel','native-inspect'].includes(action)){
+          const request=await body(req,4000),n=Number(sheetNumber);
+          if(action==='native-cancel')return send(res,200,production.cancelNative(batchId,n,request.confirm));
+          if(action==='native-inspect')return send(res,200,production.measureNative(batchId,n,request));
+          const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          const job=makeNativeJob(saved.plan,n,simulationJob(saved.plan,n));
+          return send(res,202,production.beginNative(batchId,n,request,job));
         }
         throw new HttpError(404,'Production action not found.');
       }
@@ -445,7 +466,7 @@ export function createStudio(options = {}) {
           const directory=path.join(store.directory,'exports');fs.mkdirSync(directory,{recursive:true});const exportId=id();
           const input=path.join(directory,exportId+'.json'),output=path.join(directory,exportId+'.zip');
           fs.writeFileSync(input,JSON.stringify({deck,decklist:exportDecklist(deck.cards),versions}));
-          await run(options.runner?.python || process.env.CARDFORGE_PYTHON || 'python3',[path.join(root,'studio/export_deck.py'),input,output],{timeout:120000});
+          await run(runner.python,[path.join(root,'studio/export_deck.py'),input,output],{timeout:120000});
           return file(res,output,deck.name+'-'+deck.art_set.name+'.zip');
         }
       }
@@ -517,7 +538,7 @@ export function createStudio(options = {}) {
   });
   return {server,store,queue,quality,frames,artStyles,chat,async listen(port=Number(process.env.PORT || 4317)){
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});store.recoverRunning();production.recover();frames.recoverRunning();artStyles.recoverRunning();chat.recover();official.schedule();queue.schedule();frames.schedule();artStyles.schedule();return `http://127.0.0.1:${(server.address()?.port || 4317)}`;
-  },async close(){await quality.close();await official.close();for(const client of clients)client.end();clients.clear();queue.close();frames.close();artStyles.close();chat.close();while(queue.active||frames.active||artStyles.active||chat.active.size)await new Promise(r=>setTimeout(r,20));await new Promise(resolve=>{const timeout=setTimeout(()=>{server.closeAllConnections();resolve();},5000);server.close(()=>{clearTimeout(timeout);resolve();});server.closeIdleConnections?.();});server.closeAllConnections();store.close();}};
+  },async close(){await production.close();await quality.close();await official.close();for(const client of clients)client.end();clients.clear();queue.close();frames.close();artStyles.close();chat.close();while(queue.active||frames.active||artStyles.active||chat.active.size)await new Promise(r=>setTimeout(r,20));await new Promise(resolve=>{const timeout=setTimeout(()=>{server.closeAllConnections();resolve();},5000);server.close(()=>{clearTimeout(timeout);resolve();});server.closeIdleConnections?.();});server.closeAllConnections();store.close();}};
 }
 
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

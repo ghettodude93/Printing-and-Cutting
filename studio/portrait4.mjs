@@ -157,13 +157,13 @@ export class PortraitProtocol{
   async firmware(){
     await this.#write(frame('FG'));
     const reply=(await this.#reply(this.replyMs)).trim();
-    if(!hasFirmware(reply))throw Error('Unrecognized Portrait 4 firmware response.');
+    if(!hasFirmware(reply))throw Error('Unrecognized Portrait 4 firmware response '+JSON.stringify(reply)+'.');
     return reply;
   }
   async status(){
     await this.#write(esc);
     const response=await this.#reply(this.replyMs);
-    if(!['0','1','2'].includes(response))throw Error('Unexpected Portrait 4 readiness response.');
+    if(!['0','1','2'].includes(response))throw Error('Unexpected Portrait 4 readiness response '+JSON.stringify(response)+'.');
     return {0:'ready',1:'moving',2:'unloaded'}[response];
   }
   async waitReady(motionRequired=false){
@@ -179,6 +179,7 @@ export class PortraitProtocol{
     throw Error('Portrait 4 did not return to ready.');
   }
   async register(job,scanOnly=false){
+    this.#registeredJob=null;
     const firmware=await this.firmware();
     if(firmware!==job.firmware)throw Error('The cutter firmware differs from the saved batch profile.');
     if(await this.status()!=='ready')throw Error('The Portrait 4 must be ready with the mat loaded.');
@@ -198,7 +199,7 @@ export class PortraitProtocol{
     const result=await this.#reply(this.scanMs);
     if(result==='    0'&&!this.#reader.pending){if(!scanOnly)this.#registeredJob=job;return true;}
     if(result==='    1'&&!this.#reader.pending)return false;
-    throw Error('Ambiguous optical registration response. Inspect the machine and sheet.');
+    throw Error('Ambiguous optical registration response '+JSON.stringify(result)+'. Inspect the machine and sheet.');
   }
   async cut(job,onPath=()=>{}){
     if(this.#registeredJob!==job)throw Error('Successful optical registration is required before sending a cut.');
