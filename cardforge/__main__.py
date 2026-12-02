@@ -57,7 +57,7 @@ def main():
             from .render import digest
             import re
             for n, item in enumerate(raw, 1):
-                if item.get('layout') not in ('normal','token','transform','modal_dfc','adventure','prepare','saga','class'):
+                if item.get('layout') not in ('normal','token','transform','modal_dfc','adventure','prepare','saga','class','split'):
                     raise LayoutError(f"{item.get('name')}: dedicated layout required")
                 fields = ('name', 'mana_cost', 'type_line', 'oracle_text', 'colors',
                           'color_identity', 'power', 'toughness', 'loyalty', 'rarity', 'layout')
@@ -75,6 +75,15 @@ def main():
                         part.update(id=card['id']+('-front' if index==0 else '-back'),layout='normal',rarity=item.get('rarity','rare'),source=card['source'])
                         if 'Saga' in part.get('type_line',''):part['layout']='saga'
                         card['faces'].append(part)
+                if item.get('layout')=='split':
+                    # One physical face; each half keeps its exact name, cost, type and Oracle text.
+                    for key in ('oracle_text','power','toughness','loyalty'):card.pop(key,None)
+                    card['halves']=[]
+                    for index,face in enumerate(item['card_faces']):
+                        part={k:face[k] for k in ('name','mana_cost','type_line','oracle_text') if k in face}
+                        part['colors']=face.get('colors',[c for c in 'WUBRG' if re.search(r'\{[^}]*'+c+r'[^}]*\}',face.get('mana_cost',''))])
+                        part['id']=card['id']+('-left' if index==0 else '-right')
+                        card['halves'].append(part)
                 if item.get('layout') in ('adventure','prepare'):
                     front,spell=item['card_faces']
                     primary={k:front[k] for k in fields if k in front and k!='layout'}

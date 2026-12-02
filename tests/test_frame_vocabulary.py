@@ -152,7 +152,7 @@ class FrameVocabularyTests(unittest.TestCase):
         validate_set(config)
         covered, _ = render(preview_card('creature', config))
         top = round(report['type_top'] + 118)
-        self.assertEqual(plain.crop((110, top, 1380, 1850)).tobytes(), covered.crop((110, top, 1380, 1850)).tobytes())
+        self.assertEqual(plain.crop((110, top, 1380, 1898)).tobytes(), covered.crop((110, top, 1380, 1898)).tobytes())
 
 
 if __name__ == '__main__':

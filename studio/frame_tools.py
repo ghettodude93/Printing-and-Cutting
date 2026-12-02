@@ -1,6 +1,7 @@
 """Frame designer's toolkit: exact geometry, clean painted assets and fast proofs while building a frame set.
 
     python3 studio/frame_tools.py anchors CONFIG [--layout creature] [--legendary] [--alias]
+    python3 studio/frame_tools.py migrate CONFIG   (older config copied from a previous version: move lower-edge pieces to the current panel bottom)
     python3 studio/frame_tools.py cutout SOURCE DEST [--key auto|#RRGGBB] [--tolerance 40] [--softness 30] [--trim]
     python3 studio/frame_tools.py seamless SOURCE DEST [--axis x|y|both] [--blend 0.15]
     python3 studio/frame_tools.py proof CONFIG [--layout creature] [--colors R] [--legendary] [--alias] [--art PATH] [--out DIR]
@@ -167,6 +168,13 @@ def check(args):
     sys.exit(1 if problems else 0)
 
 
+def migrate(args):
+    from cardforge.template_sets import migrate_set,GEOMETRY_VERSION
+    path=Path(args.config);config=json.loads(path.read_text())
+    before=config.get('geometry_version',1);migrate_set(config);path.write_text(json.dumps(config,indent=2)+'\n')
+    print(json.dumps({'ok':True,'geometry_version':GEOMETRY_VERSION,'migrated':before<GEOMETRY_VERSION}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -194,8 +202,10 @@ def main():
     p.add_argument('--blend', type=float, default=.15)
     p = sub.add_parser('check')
     p.add_argument('config')
+    p = sub.add_parser('migrate')
+    p.add_argument('config')
     args = parser.parse_args()
-    {'anchors': anchors, 'cutout': cutout, 'seamless': seamless, 'proof': proof, 'check': check}[args.command](args)
+    {'anchors': anchors, 'cutout': cutout, 'seamless': seamless, 'proof': proof, 'check': check, 'migrate': migrate}[args.command](args)
 
 
 if __name__ == '__main__':

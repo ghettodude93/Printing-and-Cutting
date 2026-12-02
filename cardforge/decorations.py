@@ -35,7 +35,7 @@ def validate(config):
     for item in items:
         if not isinstance(item,dict) or not isinstance(item.get('image'),str):raise LayoutError('A frame decoration requires a PNG image')
         box=item.get('box')
-        if not isinstance(box,list) or len(box)!=4 or any(not isinstance(v,(int,float)) for v in box) or not 0<=box[0]<box[2]<=1500 or not 0<=box[1]<box[3]<=2100:raise LayoutError('Frame decoration bounds must lie within the card')
+        if not isinstance(box,list) or len(box)!=4 or any(not isinstance(v,(int,float)) for v in box) or not 0<=box[0]<box[2]<=1500 or not 0<=box[1]<box[3]<=2150:raise LayoutError('Frame decoration bounds must lie within the card (they may overhang the bottom edge by up to 50 px, clipped)')
         if not isinstance(item.get('opacity',1),(int,float)) or not 0<item.get('opacity',1)<=1:raise LayoutError('Invalid decoration opacity')
         if item.get('fit','contain') not in ('contain','stretch','tile'):raise LayoutError('Use contain, stretch or tile for raster decorations')
         if item.get('layer','over') not in ('over','under'):raise LayoutError('Use under or over for decoration layering')

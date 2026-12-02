@@ -28,6 +28,7 @@ def drop_designer_positions(config,controls):
 
 
 def apply_controls(config,controls):
+    migrate_set(config)  # control positions are measured on the current geometry
     rules_sizing=controls.get('rules_sizing')
     rules_sizing=rules_sizing if rules_sizing in ('fit','full') else 'fit'
     material=controls.get('rail_material','agent')
@@ -61,7 +62,7 @@ def migrate_set(config):
     for item in config.get('decorations',[]) if isinstance(config.get('decorations'),list) else []:
         box=item.get('box') if isinstance(item,dict) else None
         if isinstance(box,list) and len(box)==4 and all(map(number,box)) and lower(*box):
-            shift=max(0,min(PANEL_SHIFT,2100-box[3]));item['box']=[box[0],box[1]+shift,box[2],box[3]+shift]
+            item['box']=[box[0],box[1]+PANEL_SHIFT,box[2],box[3]+PANEL_SHIFT]  # any overhang past the card edge is clipped
     for item in config.get('ornaments',[]) if isinstance(config.get('ornaments'),list) else []:
         points=item.get('points') if isinstance(item,dict) else None
         if isinstance(points,list) and points and all(isinstance(p,list) and len(p)==2 and all(map(number,p)) for p in points):

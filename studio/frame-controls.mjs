@@ -8,10 +8,10 @@ export function frameControls(value={}){
     if(value[key]===null||value[key]===undefined||value[key]===''){result[key]=null;continue;}
     const number=Number(value[key]);if(!Number.isFinite(number)||number<8||number>60)throw new Error('Frame padding must be between 8 and 60 pixels.');result[key]=number;
   }
-  for(const [key,min,max]of [['title_offset_y',-10,100],['rules_offset_y',-150,600],['stats_x',40,1280],['stats_y',1906,1990],['stats_width',180,480],['stats_height',80,160]]){
+  for(const [key,min,max]of [['title_offset_y',-10,100],['rules_offset_y',-150,600],['stats_x',40,1280],['stats_y',1906,2038],['stats_width',180,480],['stats_height',80,160]]){
     const valueAtKey=value[key];if(valueAtKey==null||valueAtKey===''){result[key]=null;continue;}
     const number=Number(valueAtKey);if(!Number.isFinite(number)||number<min||number>max)throw new Error('Invalid visual frame position.');result[key]=number;
   }
-  if((result.stats_x??1176)+(result.stats_width??266)>1460||(result.stats_y??1916)+(result.stats_height??102)>2070)throw new Error('Keep the power/toughness box within the card edges.');
+  if((result.stats_x??1176)+(result.stats_width??266)>1460||(result.stats_y??1964)+(result.stats_height??102)>2080)throw new Error('Keep the power/toughness box within the card edges.');
   return result;
 }

@@ -87,13 +87,19 @@ def validate(card):
     allowed = {'id', 'name', 'display_name', 'mana_cost', 'type_line', 'oracle_text',
                'flavor_text', 'colors', 'color_identity', 'power', 'toughness', 'loyalty',
                'layout', 'profile', 'art', 'art_focus', 'art_credit', 'collector_number',
-               'set_code', 'rarity', 'quantity', 'commander', 'source', 'art_prompt', 'provenance', 'italic_phrases', 'faces', 'face_label', 'frame_style', 'spell'}
+               'set_code', 'rarity', 'quantity', 'commander', 'source', 'art_prompt', 'provenance', 'italic_phrases', 'faces', 'face_label', 'frame_style', 'spell', 'halves'}
     unknown = set(card) - allowed
     if unknown:
         raise LayoutError(f'Unknown card fields: {sorted(unknown)}')
     if card.get('frame_style'):
         from .template_sets import validate_set
         validate_set(card['frame_style'])
+    if card.get('layout') == 'split':
+        from .split import validate as validate_split
+        validate_split(card)
+        return
+    if card.get('halves') is not None:
+        raise LayoutError('Split halves require layout split')
     if card.get('layout') in ('transform', 'modal_dfc'):
         if not isinstance(card.get('faces'), list) or len(card['faces']) != 2:
             raise LayoutError('Double-faced cards require exactly two complete faces')
@@ -299,13 +305,16 @@ def render(card, art_path=None, guides=False, frame_only=False, dpi=600):
         return _render(card, art_path, guides, frame_only, dpi)
 
 
-def _render(card, art_path=None, guides=False, frame_only=False, dpi=600):
+def _render(card, art_path=None, guides=False, frame_only=False, dpi=600, footer_shade=True, align_type_top=None):
     validate(card)
     from .faces import is_double, face_cards
     if is_double(card):
         paths = art_path if isinstance(art_path, (list, tuple)) else [None, None]
         outputs = [render(face, paths[i], guides, frame_only, dpi) for i, face in enumerate(face_cards(card))]
         return outputs[0]
+    if card.get('layout') == 'split':
+        from .split import render as render_split
+        return render_split(card, art_path, guides, frame_only, dpi)
     if (card.get('frame_style') or {}).get('renderer') == 'mse':
         from .mse import render_card, FALLBACK_KINDS
         from .template_sets import layout_kind
@@ -316,6 +325,8 @@ def _render(card, art_path=None, guides=False, frame_only=False, dpi=600):
     text_color=frame_text_color(card)
     title_ink,type_ink=frame_text_color(card,'title'),frame_text_color(card,'type')
     plan = text_plan(card)
+    if align_type_top is not None:
+        plan['align_type_top'] = align_type_top  # split halves share one type-bar line
     from .geometry import apply as apply_geometry
     geometry=apply_geometry(card,plan)
     art_region=geometry['art']
@@ -342,7 +353,7 @@ def _render(card, art_path=None, guides=False, frame_only=False, dpi=600):
         d.text((W/2, 700), 'ARTWORK PLACEHOLDER', font=font('title', 58), anchor='mm', fill='#c0c7bd')
     overlay = new_canvas('RGBA', (W, H))
     d = ImageDraw.Draw(overlay)
-    for y in range(1960, H):
+    for y in range(1960, H) if footer_shade else ():
         d.line((0, y, W, y), fill=(0, 0, 0, int(190*(y-1960)/(H-1960))))
     image.alpha_composite(overlay)
     ty = plan.get('type_top', PROFILES[card.get('profile', 'standard')])

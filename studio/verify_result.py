@@ -33,6 +33,9 @@ def apply_frame_set(card, request):
 def apply_appearance(card, request):
     """Apply explicit title, flavour, rarity and crop controls in place."""
     all_controls = request.get('card', {}).get('customization', {})
+    if card.get('layout') == 'split':
+        apply_split_appearance(card, all_controls)
+        return
     face_cards = card.get('faces', [card])
     for index, face in enumerate(face_cards):
         controls = all_controls if index == 0 else all_controls.get('back', {})
@@ -48,6 +51,29 @@ def apply_appearance(card, request):
             face['rarity'] = controls['rarity']
         if 'art_focus' in controls:
             face['art_focus'] = controls['art_focus']
+
+
+def apply_split_appearance(card, controls):
+    """Split cards have one physical face: titles and flavour belong to the halves ("Left // Right"),
+    rarity and art focus to the whole card."""
+    halves = card['halves']
+    for mode, key, cleared in (('title_mode', 'display_name', 'original'), ('flavor_mode', 'flavor_text', 'none')):
+        if controls.get(mode) == cleared:
+            for half in halves:
+                half.pop(key, None)
+        elif controls.get(mode) == 'custom':
+            parts = [part.strip() for part in controls[key].split(' // ')]
+            if len(parts) != 2:
+                raise ValueError(f'Split cards take a custom {key.replace("_", " ")} for each half, written as "Left // Right".')
+            for half, part in zip(halves, parts):
+                if part:
+                    half[key] = part
+                else:
+                    half.pop(key, None)
+    if controls.get('rarity', 'original') != 'original':
+        card['rarity'] = controls['rarity']
+    if 'art_focus' in controls:
+        card['art_focus'] = controls['art_focus']
 
 
 def main():

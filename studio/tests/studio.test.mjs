@@ -798,3 +798,65 @@ test('Magic Set Editor templates import as ready frame sets without Codex',async
   fs.mkdirSync(path.join(dir,'mse','previews'),{recursive:true});fs.writeFileSync(path.join(dir,'mse','previews','m15-showcase-test.jpg'),'jpg');
   assert.equal((await request('/api/frame-templates')).data.templates[0].preview,true);
 });
+
+test('uploaded artwork: written around by the provider, or composed locally with the current text',async t=>{
+  const {app,request,dir,url,fetchLocal}=await setup(t);
+  const {spawnSync}=await import('node:child_process');const crypto=await import('node:crypto');
+  const png=(colour,name)=>{const file=path.join(dir,name);const r=spawnSync('python3',['-c','import sys;from PIL import Image;Image.new("RGB",(1200,1680),sys.argv[2]).save(sys.argv[1])',file,colour]);assert.equal(r.status,0,String(r.stderr));const bytes=fs.readFileSync(file);return {bytes,upload:{name,data:'data:image/png;base64,'+bytes.toString('base64')}};};
+  const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+  const deck=(await request('/api/decks','POST',{name:'Uploaded art',decklist:'1 Sol Ring'})).data;await request('/api/queue','POST',{paused:false});
+  const card=deck.cards[0],first=png('#335577','my-painting.png');
+  assert.equal((await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[first.upload],mode:'keep'})).status,400,'keep needs an existing custom version');
+  assert.equal((await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[{name:'x.png',data:'data:image/png;base64,'+Buffer.from('not an image').toString('base64')}],mode:'generate'})).status,400);
+  assert.equal((await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[first.upload,first.upload],mode:'generate'})).status,400);
+  const queued=await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[first.upload],mode:'generate'});assert.equal(queued.status,201,queued.data.error);assert.equal(queued.data.queued,true);
+  const job=await until(()=>{const j=app.store.get('SELECT * FROM jobs WHERE id=?',queued.data.job_id);return ['succeeded','failed'].includes(j.status)&&j;});assert.equal(job.status,'succeeded',job.error);
+  const saved=JSON.parse(fs.readFileSync(path.join(job.directory,'request.json')));assert.equal(saved.supplied_art[0].original_sha256,sha(first.bytes));assert.ok(fs.existsSync(saved.supplied_art[0].original_path));assert.equal(saved.include_history,false);
+  let version=app.store.versions(card.id)[0];assert.equal(version.summary.display_name,'Uploaded Hearthstone');assert.equal(version.art_provider,'user-upload');assert.equal(version.source_type,'custom');
+  assert.equal(fs.readdirSync(path.join(dir,'uploads')).length,0,'staged uploads are removed');
+  const second=png('#884422','second.png');
+  const kept=await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[second.upload],mode:'keep'});assert.equal(kept.status,201,kept.data.error);
+  version=app.store.versions(card.id)[0];assert.equal(version.id,kept.data.version_id);assert.equal(app.store.deck(deck.id).cards[0].active_version_id,version.id);
+  assert.equal(version.summary.display_name,'Uploaded Hearthstone');assert.equal(version.art_provider,'user-upload');assert.match(version.note,/second\.png/);
+  const manifest=JSON.parse(fs.readFileSync(version.manifest_path)).cards[0];assert.equal(manifest.art_prompt,undefined);assert.equal(manifest.source?.art_provenance?.provider,'user-upload');
+  assert.deepEqual(manifest.source.art_provenance.prepared_dimensions,[1500,2100]);
+  const uploaded=JSON.parse(fs.readFileSync(path.join(path.dirname(version.manifest_path),'upload.json'))).files[0];assert.deepEqual(uploaded.native_dimensions,[1200,1680]);assert.equal(uploaded.upscaled,true);assert.equal(uploaded.original_sha256,sha(second.bytes));
+  assert.equal(fs.readFileSync(version.image_path).subarray(1,4).toString(),'PNG');
+  const altered=await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[first.upload],mode:'generate',instructions:'ALTER_SUPPLIED'});assert.equal(altered.status,201,altered.data.error);
+  const rejected=await until(()=>{const j=app.store.get('SELECT * FROM jobs WHERE id=?',altered.data.job_id);return ['succeeded','failed'].includes(j.status)&&j;});assert.equal(rejected.status,'failed');assert.match(rejected.error,/altered or replaced/);
+  assert.equal(app.store.deck(deck.id).cards[0].active_version_id,version.id);
+  // Default: the upload is the finished card itself — no frame, renderer or AI job.
+  const finished=png('#112233','finished-card.png'),jobsBefore=app.store.jobs(deck.id).length;
+  const direct=await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[finished.upload]});assert.equal(direct.status,201,direct.data.error);assert.equal(direct.data.direct,true);
+  assert.equal(app.store.jobs(deck.id).length,jobsBefore);
+  const imported=app.store.versions(card.id)[0],entry=app.store.deck(deck.id).cards[0];assert.equal(imported.id,direct.data.version_id);assert.equal(imported.source_type,'imported');assert.equal(imported.art_provider,'user-upload');assert.equal(entry.art_mode,'imported');assert.equal(entry.active_version_id,imported.id);
+  const report=JSON.parse(fs.readFileSync(imported.report_path));assert.equal(report.faces[0].source_sha256,sha(finished.bytes));assert.deepEqual([report.faces[0].width,report.faces[0].height],[1200,1680]);
+  assert.equal((await request(`/api/decks/${deck.id}/generate`,'POST',{})).data.queued,0,'uploaded finished cards are not regenerated as missing');
+  for(const kind of ['image','thumb'])assert.equal((await fetchLocal(`${url}/assets/${imported.id}/${kind}`)).status,200,kind);
+  assert.equal((await request(`/api/versions/${imported.id}/quality`)).status,200);
+  const again=await request(`/api/cards/${card.id}/upload-artwork`,'POST',{art_images:[finished.upload],mode:'direct'});assert.equal(again.status,201,again.data.error);
+  await request(`/api/cards/${card.id}/use-custom-art`,'POST',{});assert.equal(app.store.deck(deck.id).cards[0].active_version_id,version.id);
+});
+
+test('real Magic scan corners can be filled square black per deck with per-card overrides',async t=>{
+  const printingId='cccccccc-cccc-cccc-cccc-cccccccccccc',oracle='dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const {execFileSync}=await import('node:child_process');
+  const pixels=png=>JSON.parse(execFileSync('python3',['-c',"from PIL import Image; import io,sys,json; im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGBA'); print(json.dumps([im.getpixel((0,0)),im.getpixel((372,520))]))"],{input:png}).toString());
+  const bytes=execFileSync('python3',['-c',"from PIL import Image,ImageDraw; import io,sys; m=Image.new('L',(745,1040),0); ImageDraw.Draw(m).rounded_rectangle((0,0,744,1039),radius=34,fill=255); im=Image.new('RGBA',(745,1040),(200,120,40,255)); im.putalpha(m); b=io.BytesIO(); im.save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
+  const printing={id:printingId,oracle_id:oracle,name:'Corner Test',layout:'normal',set:'qa',set_name:'Official QA',collector_number:'2',image_uris:{normal:'https://cards.scryfall.io/normal/c.jpg',png:'https://cards.scryfall.io/png/c.png'}};
+  const officialFetcher=async url=>url.includes('scryfall.io')?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response(JSON.stringify({data:[printing],total_cards:1,has_more:false}),{headers:{'Content-Type':'application/json'}});
+  const {app,request,fetchLocal,url}=await setup(t,{officialFetcher});app.queue.setPaused(true);
+  const deck=(await request('/api/decks','POST',{name:'Corner QA',decklist:'1 Corner Test'})).data,card=deck.cards[0];app.store.run('UPDATE cards SET metadata=? WHERE id=?',JSON.stringify({oracle_id:oracle}),card.id);
+  assert.equal((await request(`/api/cards/${card.id}/official-printings`)).status,200);
+  const selected=await request(`/api/cards/${card.id}/official-printing`,'POST',{printing_id:printingId});assert.equal(selected.status,201,JSON.stringify(selected.data));
+  const image=async()=>Buffer.from(await (await fetchLocal(url+`/assets/${selected.data.version_id}/image?r=${Math.random()}`)).arrayBuffer());
+  assert.deepEqual(await image(),bytes,'rounded by default: the scan is untouched');
+  assert.equal((await request(`/api/decks/${deck.id}`,'PATCH',{border_settings:{style:'black',width_mm:1.2,corners:'oval'}})).status,400);
+  await request(`/api/decks/${deck.id}`,'PATCH',{border_settings:{style:'black',width_mm:1.2,corners:'square'}});
+  let [corner,centre]=pixels(await image());assert.deepEqual(corner,[0,0,0,255]);assert.deepEqual(centre,[200,120,40,255]);
+  await request(`/api/cards/${card.id}`,'PATCH',{border_settings:{corners:'rounded'}});
+  assert.deepEqual(await image(),bytes,'a card override keeps rounded corners');
+  await request(`/api/decks/${deck.id}`,'PATCH',{border_settings:{style:'black',width_mm:1.2}});await request(`/api/cards/${card.id}`,'PATCH',{border_settings:{corners:'square'}});
+  [corner]=pixels(await image());assert.deepEqual(corner,[0,0,0,255],'a card can opt in on its own');
+  const boot=(await request('/api/bootstrap')).data;const pdf=await fetchLocal(url+`/api/decks/${deck.id}/print.pdf`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':boot.token},body:JSON.stringify({quality:'compact'})});assert.equal(pdf.status,200);
+});

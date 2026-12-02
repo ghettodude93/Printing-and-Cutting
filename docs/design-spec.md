@@ -36,12 +36,18 @@ Coordinates refer to a 1500 × 2100 canvas, origin at upper left. Physical trim 
 | Type area | x=94–1322, y=profile-boundary−20 to profile-boundary+90 | Capital T centred at profile-boundary+35; fits before expansion mark |
 | Rules left / right | 106 / 1394 | Width=1288 |
 | Rules top | profile-boundary+118 | Unchanged: 1398 standard / 1218 dense |
-| Text bottom, creatures | 1900 | Reserves statistics clearance |
-| Text bottom, other cards | 1940 | Reserves panel padding |
-| Lower panel bottom | 1974, rising to 1934 at centre | Dark translucent panel with coloured rim and centre arch |
-| Statistics box | (1176, 1916)–(1442, 2018) | Only for power/toughness |
-| Collector / artist lines | (76, 2019) / (76, 2060) | Footer with contrast shadow |
+| Text bottom, creatures | 1948 | Reserves statistics clearance |
+| Text bottom, other cards | 1988 | Reserves panel padding |
+| Lower panel bottom | 2022, rising to 1982 at centre | Dark translucent panel with coloured rim and centre arch; same 78 px margin as the sides |
+| Statistics box | (1176, 1964)–(1442, 2066) | Only for power/toughness; straddles the panel's lower edge |
+| Loyalty shield | (1220, 1930)–(1442, 2064) | Planeswalkers only |
 | Diagnostic safe area | (60, 60)–(1440, 2040) | Guides only; not a bleed specification |
+
+## Lower panel (geometry version 2)
+
+Cards never carry footer text, so the rules panel runs down to y=2022, the same 78 px margin as its left and right sides. Version 1 stopped at y=1974 to leave a footer strip. Everything attached to the lower edge moved down 48 px with it: the text limits, the centre arch, the notch/step bottoms, the statistics box and the decoration safe area. The taller loyalty shield moved 24 px so its point stays clear of the card edge. Text-heavy cards keep the same 840 px maximum panel height, so the type bar moves down with the panel and the art gains the space.
+
+Frame-set configs record `"geometry_version": 2`. A config without it was authored on the old panel. When it loads, decorations and ornaments that start in the old lower band (top edge at y=1800–1990, inside x=40–1460) move down 48 px, and so does any `stats_y`. Card-edge perimeter trim and full-height pieces stay where they are. Decoration boxes may overhang the bottom edge by up to 50 px, and the overhang is clipped. `studio/frame_tools.py migrate CONFIG` rewrites an older config copied into a new frame version. Already-rendered card versions are unchanged until they are re-framed.
 
 ## Layer order
 
@@ -80,7 +86,7 @@ Automated checks cover repeatability, text retention, overflow rejection, missin
 
 ## Planeswalkers and paired faces
 
-Planeswalkers use a dedicated type/rules boundary at y=950 (explicit dense: 780), rules top boundary+118 and bottom 1870. Loyalty abilities retain their Oracle prefixes in the manifest; the compositor draws separate cost shields at x=75–211, wraps their text from x=240, and adds measured dividers. Static abilities retain full width. Starting loyalty uses a dedicated shield at (1220,1906)–(1442,2040). All body fonts retain the 64→56px ladder; overflow fails. Shared title/type fonts and ordinary card geometry remain unchanged.
+Planeswalkers use a dedicated type/rules boundary at y=950 (explicit dense: 780), rules top boundary+118 and bottom 1894. Loyalty abilities retain their Oracle prefixes in the manifest; the compositor draws separate cost shields at x=75–211, wraps their text from x=240, and adds measured dividers. Static abilities retain full width. Starting loyalty uses a dedicated shield at (1220,1906)–(1442,2040). All body fonts retain the 64→56px ladder; overflow fails. Shared title/type fonts and ordinary card geometry remain unchanged.
 
 Transform/modal_dfc cards contain exactly two independent complete face objects, with their own names, costs, types, Oracle text, statistics, art and optional cosmetics. Both are preflighted and rendered, with distinct front/back indicators and a colour indicator on coloured back faces. Ajani’s current snapshot is retained in `data/ajani-nacatl-pariah.scryfall.json`; its planeswalker back informed the loyalty-row test. Proofs remain labelled artwork placeholders.
 
@@ -97,7 +103,7 @@ Frame material is separate from card colour. Global metallic/engraved rail colou
 
 Visual editing adds optional `title_offset_y` (−10…100 px) and `rules_offset_y` (−150…600 px). Header text, cost symbols, face indicators and legendary crowns move together; the original-name tab stays attached. The type/rules boundary moves with its text, including planeswalker rows. A downward move is limited by measured text height and the fixed bottom boundary. The title must retain at least 18 px of outer clearance. Normal cards without these options retain their approved pixels.
 
-Power/toughness bounds default to `(1176,1916)–(1442,2018)`. Optional `stats_x`, `stats_y`, `stats_width` and `stats_height` adjust the frame and lettering together. Width is 180–480 px, height 80–160 px; the box stays between x=40…1460 and y=1906…2070. The default 78 px Beleren statistics size and 48 px fitting floor remain; ink-bound centring follows the edited bounds. Spells and lands do not gain a statistics box. Planeswalker loyalty shields retain their dedicated geometry.
+Power/toughness bounds default to `(1176,1964)–(1442,2066)`. Optional `stats_x`, `stats_y`, `stats_width` and `stats_height` adjust the frame and lettering together. Width is 180–480 px, height 80–160 px; the box stays between x=40…1460 and y=1906…2080. The default 78 px Beleren statistics size and 48 px fitting floor remain; ink-bound centring follows the edited bounds. Spells and lands do not gain a statistics box. Planeswalker loyalty shields retain their dedicated geometry.
 
 
 ## Adventure and preparation layouts
@@ -130,3 +136,9 @@ Class enchantments (Scryfall layout `class`) use a dedicated level track in `car
 ## Optional outer-edge delivery finish
 
 Studio’s `cardforge/borders.py` pass is separate from the approved frame geometry and typography. Saved 1500 × 2100 composition masters, anchor measurements, font metrics and text remain immutable. The finish is applied consistently at delivery for previews/downloads/print, using a cached PNG and source-hash report. Deck and per-card settings select zero, a solid perimeter, or a modern lower flare. These are original project presets inspired by real printed references; the modern flare is not a wholesale recreation of the M15 inner frame. Supersampled masks protect power/toughness and loyalty badges. Print masters stay rectangular for physical trimming. See `docs/card-borders-research.md` and `tests/test_borders.py`.
+
+## Split layout
+
+Split cards (Scryfall layout `split`: Fuse cards such as Wear // Tear, classic split cards and Rooms) use `cardforge/split.py`. The manifest root holds the exact combined name (`Left // Right`), rarity, colours, one shared artwork and `art_focus`; `halves` holds each half's exact name, mana cost, type line, Oracle text and colours, with optional per-half `display_name`, `flavor_text` and `italic_phrases`. Display names, flavour and Oracle text are rejected on the root, and creature/planeswalker halves are refused.
+
+Composition uses a 2100 × 1500 landscape system (the portrait card turned clockwise). Each half is typeset by the normal renderer as a complete single face on its own 1500 × 2100 canvas, using the parent's frame set (Magic Set Editor sets fall back to the native frames), and reduced 0.66× to 990 × 1386 at (30, 0) and (1080, 0). Both halves' type bars share the line the fuller half needs. Reduced body text must stay at or above the 36 px floor (so halves fit at 64→56 px on their own canvas); overflow fails rather than shrinking further. When both halves end with the identical `Fuse …` line, it is removed from the half panels and set once, in one centred line, in a Fuse bar at (68, 1358)–(2032, 1454) that uses the frame set's bar shape and rails, its rim blending from the first half's colour to the second's. The report records each half's verbatim Oracle text and the text actually set in its panel. The shared illustration is at least 2100 × 1500 landscape. The landscape master is rotated 90° counter-clockwise into the portrait print orientation, with the first half at the bottom; the transparent frame export is rotated identically.

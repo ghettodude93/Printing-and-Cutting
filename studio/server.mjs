@@ -17,7 +17,7 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {ArtworkLibrary} from './artwork-library.mjs';
+import {ArtworkLibrary} from './artwork-library.mjs';import {ART_UPLOAD_BODY_LIMIT} from './uploaded-art.mjs';
 import {ArtStyles} from './art-styles.mjs';
 import {FrameStudio,FRAME_LAYOUTS} from './frame-studio.mjs';
 import {StudioChat} from './chat.mjs';
@@ -111,7 +111,7 @@ export function createStudio(options = {}) {
   }
   async function body(req,limit=1000000) {
     if(!String(req.headers['content-type'] || '').startsWith('application/json'))throw new HttpError(415,'Send JSON data.');
-    let value='';for await(const chunk of req){value+=chunk;if(Buffer.byteLength(value)>limit)throw new HttpError(413,'Request is too large.');}
+    const chunks=[];let size=0;for await(const part of req){const chunk=Buffer.isBuffer(part)?part:Buffer.from(part);size+=chunk.length;if(size>limit)throw new HttpError(413,'Request is too large.');chunks.push(chunk);}const value=Buffer.concat(chunks).toString('utf8');
     try {const data=JSON.parse(value || '{}');if(!data || Array.isArray(data) || typeof data!=='object')throw new Error();return data;}catch{throw new HttpError(400,'Invalid JSON request.');}
   }
   function parsed(text) { const result=parseDecklist(text);if(result.errors.length)throw new HttpError(400,'Some decklist lines could not be imported.',result.errors);return result.cards; }
@@ -368,6 +368,7 @@ export function createStudio(options = {}) {
         if(parts[3]==='cancel-mtg-art-swap'&&req.method==='POST'){await body(req);return send(res,200,official.cancelSwap(card.id));}
         if(parts[3]==='use-custom-art'&&req.method==='POST'){await body(req);return send(res,200,official.useCustom(card.id));}
         if(parts[3]==='artwork-sources'&&req.method==='GET')return send(res,200,artworkLibrary.sources(card.id));
+        if(parts[3]==='upload-artwork'&&req.method==='POST')return send(res,201,await artworkLibrary.upload(card.id,await body(req,ART_UPLOAD_BODY_LIMIT)));
         if(parts[3]==='reuse-artwork'&&req.method==='POST')return send(res,201,await artworkLibrary.reuse(card.id,(await body(req)).source_version_id));
         if(parts.length===3 && req.method==='GET')return send(res,200,{...card,token_spec:JSON.parse(card.token_spec),customization:JSON.parse(card.customization),metadata:JSON.parse(card.metadata),roles:JSON.parse(card.roles),versions:store.versions(card.id),active_art_set_id:store.deck(card.deck_id).active_art_set_id,jobs:store.jobs(card.deck_id).filter(j=>j.card_id===card.id&&(!j.art_set_id||j.art_set_id===store.deck(card.deck_id).active_art_set_id))});
         if(parts[3]==='customize' && req.method==='POST'){

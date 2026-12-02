@@ -88,6 +88,11 @@ if request.get('art_prompt_contract',{}).get('mode')=='verbatim-style-v1':
     prompt='--- BEGIN DECK STYLE GUIDELINES (VERBATIM) ---\n'+style+'\n--- END DECK STYLE GUIDELINES ---\n\n--- CARD SCENE AND COMPOSITION ---\nA synthetic fixture scene.'
     (directory/'art-prompt.txt').write_text(prompt)
     for face in card.get('faces',[card]):face['art_prompt']='art-prompt.txt'
+if request.get('supplied_art'):
+    assert 'USER-SUPPLIED ARTWORK' in (directory / 'codex-prompt.txt').read_text()
+    for face,item in zip(card.get('faces',[card]),request['supplied_art']):
+        face.pop('art_prompt',None);face['art']='art.png' if request.get('instructions')=='ALTER_SUPPLIED' else item['path']
+    card['display_name']='Uploaded Hearthstone'
 manifest.write_text(json.dumps({'cards': [card]}))
 output.write_text(json.dumps({'status': 'completed', 'message': 'Fixture complete.', 'manifest_path': str(manifest)}))
 scene = {'shot_distance': 'macro', 'viewpoint': 'overhead', 'subject_position': 'center',

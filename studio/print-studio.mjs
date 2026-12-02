@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {id,now} from './store.mjs';
-import {borderSettings} from './borders.mjs';
+import {resolveBorder} from './borders.mjs';
 import {printingFaces} from './official-printings.mjs';
 
 // A tray item owns a frozen image, so switching or deleting its source deck
@@ -48,8 +48,7 @@ export class PrintStudio {
    const row=this.store.get(`SELECT v.*,c.name,c.deck_id,c.border_settings AS card_border,d.name AS deck_name,d.active_art_set_id,d.border_settings AS deck_border,s.id AS set_id,s.name AS set_name,s.config_json,ac.state_json FROM versions v JOIN cards c ON c.id=v.card_id JOIN decks d ON d.id=c.deck_id JOIN deck_art_versions av ON av.version_id=v.id JOIN deck_art_sets s ON s.id=av.set_id LEFT JOIN deck_art_cards ac ON ac.set_id=s.id AND ac.card_id=c.id WHERE v.id=? AND s.id=?`,item.version_id,item.art_set_id||'');
    if(!row)throw Error('Choose a saved version and its artwork set.');
    const current=row.active_art_set_id===row.set_id,config=JSON.parse(row.config_json),state=JSON.parse(row.state_json||'{}');
-   const override=borderSettings(JSON.parse((current?row.card_border:state.border_settings)||'{}'),{inherit:true});
-   const settings=row.source_type==='official'?{style:'none',width_mm:0}:override.style?override:borderSettings(JSON.parse((current?row.deck_border:config.border_settings)||'null'));
+   const settings=resolveBorder(row.source_type,current?row.card_border:state.border_settings,current?row.deck_border:config.border_settings);
    const finished=await this.borders.version(row,{settings}),back=JSON.parse(finished.faces_json||'[]').find(face=>face.label==='back');
    data={name:row.name,display_name:JSON.parse(row.summary).display_name||row.name,image_path:finished.image_path,back_path:back?.image_path||null,source_type:row.source_type,version_id:row.id,version_number:row.number,deck_id:row.deck_id,deck_name:row.deck_name,art_set_id:row.set_id,art_set_name:row.set_name,border_settings:settings};
    sourceKey=JSON.stringify(['version',row.id,row.set_id,settings]);

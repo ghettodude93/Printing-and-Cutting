@@ -101,13 +101,13 @@ class ExtendedLayoutTests(unittest.TestCase):
 
     def test_power_toughness_box_moves_resizes_and_centres_ink_without_changing_gameplay(self):
         from cardforge.template_sets import apply_controls,preview_card
-        config=apply_controls(json.loads((ROOT/'examples/frame-set.json').read_text()),{'stats_x':920,'stats_y':1920,'stats_width':400,'stats_height':130})
+        config=apply_controls(json.loads((ROOT/'examples/frame-set.json').read_text()),{'stats_x':920,'stats_y':1940,'stats_width':400,'stats_height':130})
         card=preview_card('creature',config)
         _,report=render(card)
-        self.assertEqual(report['geometry']['stats'],(920,1920,1320,2050))
+        self.assertEqual(report['geometry']['stats'],(920,1940,1320,2070))
         ink=report['alignment']['statistics']
         self.assertAlmostEqual((ink[0]+ink[2])/2,1120,delta=1)
-        self.assertAlmostEqual((ink[1]+ink[3])/2,1985,delta=1)
+        self.assertAlmostEqual((ink[1]+ink[3])/2,2005,delta=1)
         self.assertEqual((card['power'],card['toughness']),('2','3'))
         bad=apply_controls(copy.deepcopy(config),{'stats_x':1280})
         with self.assertRaises(LayoutError):render(preview_card('creature',bad))
@@ -176,9 +176,9 @@ class ExtendedLayoutTests(unittest.TestCase):
             plain=copy.deepcopy(loaded);plain['decorations']=[]
             baseline,_=render(preview_card('creature',plain))
             text_top=round(report['type_top']+118)
-            self.assertEqual(decorated.crop((110,text_top,1380,1850)).tobytes(),baseline.crop((110,text_top,1380,1850)).tobytes())
+            self.assertEqual(decorated.crop((110,text_top,1380,1898)).tobytes(),baseline.crop((110,text_top,1380,1898)).tobytes())
             self.assertNotEqual(decorated.crop((300,300,1100,700)).tobytes(),baseline.crop((300,300,1100,700)).tobytes())
-            self.assertEqual(decorated.crop((1180,1920,1438,2014)).tobytes(),baseline.crop((1180,1920,1438,2014)).tobytes())
+            self.assertEqual(decorated.crop((1180,1968,1438,2062)).tobytes(),baseline.crop((1180,1968,1438,2062)).tobytes())
             walker,_=render(preview_card('planeswalker',loaded))
             plain_walker,_=render(preview_card('planeswalker',plain))
             self.assertEqual(walker.crop((1220,1930,1442,2064)).tobytes(),plain_walker.crop((1220,1930,1442,2064)).tobytes())

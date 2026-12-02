@@ -73,6 +73,7 @@ def apply(card,plan):
     latest=plan['bottom']-plan['height']-118
     target=latest if options.get('rules_sizing','fit')=='fit' else max(base,minimum)
     if options.get('rules_offset_y') is not None:target=min(base+options['rules_offset_y'],latest)
+    if plan.get('align_type_top') is not None:target=min(plan['align_type_top'],latest)
     target=max(minimum,target)
     if target>latest:
         from .render import LayoutError

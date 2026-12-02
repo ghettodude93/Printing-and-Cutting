@@ -28,7 +28,7 @@ class AlignmentAndFramesTests(unittest.TestCase):
 
     def test_card_headers_and_stats_are_centered_in_their_actual_boxes(self):
         _, report = render(self.card)
-        for field, center in [('original_name', 220), ('statistics', 1967)]:
+        for field, center in [('original_name', 220), ('statistics', 2015)]:
             bounds = report['alignment'][field]
             self.assertLessEqual(abs((bounds[1]+bounds[3])/2-center), .5, field)
         type_box=report['geometry']['type']
@@ -75,8 +75,9 @@ class AlignmentAndFramesTests(unittest.TestCase):
         with patch('cardforge.geometry.style',return_value={'rules_sizing':'full'}):
             current, _ = render(self.card, art)
         with Image.open(ROOT/'tests/fixtures/approved-halfling.png') as approved:
-            # Preserve approved text, divider and frame; exclude the removed footer.
-            region = (0, 1380, 1500, 2010)
+            # Preserve approved text, divider and frame; the panel's lower edge and stats box have since moved
+            # down into the old footer area, so compare above them.
+            region = (0, 1380, 1500, 1910)
             self.assertEqual(current.crop(region).tobytes(), approved.convert('RGB').crop(region).tobytes())
 
     def test_provenance_metadata_never_adds_footer_text(self):
@@ -111,7 +112,7 @@ class AlignmentAndFramesTests(unittest.TestCase):
         card['type_line'] = 'Sorcery'
         frame = frame_for(card, 1280)
         self.assertEqual(frame.getpixel((750, 208))[3], 0)
-        self.assertEqual(frame.getpixel((1350, 2005))[3], 0)
+        self.assertEqual(frame.getpixel((1350, 2053))[3], 0)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,8 @@
-import fs from 'node:fs';import path from 'node:path';
+import fs from 'node:fs';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
+const run=promisify(execFile);
 import {cardNameKey} from './card-names.mjs';
 import {copyFrameSet} from './frame-assets.mjs';
-import {id,now} from './store.mjs';import {inside} from './runner.mjs';
+import {id,now,cleanText} from './store.mjs';import {decodeArtUpload,illustratedFaces,saveArtUploads} from './uploaded-art.mjs';import {inside} from './runner.mjs';
 const key=cardNameKey;
 const tokenKey=spec=>JSON.stringify(['name','type_line','oracle_text','power','toughness'].map(k=>spec[k]||'').concat([...(spec.colors||[])].sort()));
 export class ArtworkLibrary{
@@ -25,4 +26,54 @@ export class ArtworkLibrary{
   catch(e){if(!this.queue.isCancelled(jobId)){this.store.run("UPDATE jobs SET status='failed',error=?,finished_at=? WHERE id=?",String(e.message).slice(-6000),now(),jobId);this.store.event(jobId,'failed',e.message);}throw e;}
   finally{this.queue.activeJobs.delete(jobId);this.notify();this.queue.schedule();}
  }
+
+ // Upload your own illustration. keep: re-render now with the current text and controls. generate: the deck's provider writes naming/flavour around it.
+ async upload(cardId,{art_images,mode='direct',instructions='',use_reference_images=true,isolate_generation=false}={}){
+  const target=this.target(cardId),deck=this.store.deck(target.deck_id);if(!deck)throw new Error('Deck not found.');
+  if(deck.archived)throw new Error('Restore this deck before uploading artwork.');
+  if(!['direct','keep','generate'].includes(mode))throw new Error('Choose how to use the uploaded artwork.');
+  if(!['custom','imported'].includes(target.art_mode))throw new Error('Switch this card to Custom artwork before uploading your own image.');
+  if(this.store.get("SELECT id FROM jobs WHERE card_id=? AND status IN ('queued','running')",cardId))throw new Error('Wait for or cancel this card’s current job before changing its artwork.');
+  const current=target.active_version_id?this.store.get('SELECT * FROM versions WHERE id=?',target.active_version_id):null,base=current&&current.source_type==='custom'?this.base(current):null;
+  if(mode==='keep'&&!base)throw new Error('This card has no custom version to keep text from yet. Choose “Write name and flavour” instead.');
+  const expected=mode!=='direct'&&base?(base.faces||[base]).length:illustratedFaces(JSON.parse(target.metadata||'{}'));
+  if(!Array.isArray(art_images)||art_images.length!==expected||art_images.some(a=>!a))throw new Error(expected===2?'Upload one image for the front face and one for the back face.':'Upload one image for this card.');
+  const uploads=art_images.map((a,i)=>decodeArtUpload(a,expected===2?(i?'Back face artwork':'Front face artwork'):'Artwork'));
+  if(target.variant_group){const previous=this.store.all('SELECT v.report_path FROM cards c JOIN versions v ON v.id=c.active_version_id WHERE c.deck_id=? AND c.id!=? AND c.name=? COLLATE NOCASE',target.deck_id,cardId,target.name);for(const old of previous){if(!old.report_path||!fs.existsSync(old.report_path))continue;const saved=JSON.parse(fs.readFileSync(old.report_path));if(uploads.some(u=>u.sha256===saved.art_sha256))throw new Error('Another variant in this deck already uses that illustration. Choose a different one.');}}
+  if(mode==='direct')return this.ingest(target,deck,uploads);
+  if(mode==='generate'){
+   const staging=path.join(this.store.directory,'uploads',id());
+   try{const files=await saveArtUploads(uploads,staging,{python:this.queue.python,root:this.root});const jobs=this.queue.enqueue(deck.id,{card_ids:[cardId],mode:'selected',type:'generate',instructions:cleanText(instructions,12000),include_history:false,use_reference_images,isolate_generation},null,{suppliedArt:files});if(!jobs.length)throw new Error('This card could not be queued.');return {job_id:jobs[0],queued:true};}
+   finally{fs.rmSync(staging,{recursive:true,force:true});}
+  }
+  const versionId=id(),jobId=id(),directory=path.join(this.store.directory,'decks',deck.id,'cards',cardId,'versions',versionId);fs.mkdirSync(directory,{recursive:true});
+  let files;try{files=await saveArtUploads(uploads,directory,{python:this.queue.python,root:this.root});}catch(e){fs.rmSync(directory,{recursive:true,force:true});throw e;}const frame=this.frames.snapshot(deck.frame_set_id),direction=this.styles.resolveDeck(deck,directory);
+  if(frame.config_path){const snapshot=path.join(directory,'frame-set.json');copyFrameSet(frame.config_path,snapshot,{rulesSizing:frame.rules_sizing||'fit'});frame.config_path=snapshot;}
+  const baseDir=path.dirname(fs.existsSync(path.join(path.dirname(current.manifest_path),'source-manifest.json'))?path.join(path.dirname(current.manifest_path),'source-manifest.json'):current.manifest_path);
+  const request={job_id:jobId,type:'compose',card:{id:cardId,name:target.name,entry_kind:target.entry_kind,token_spec:JSON.parse(target.token_spec),customization:JSON.parse(target.customization)},deck:{id:deck.id,name:deck.name},frame_set:frame,style_context:direction.snapshot,style_file:path.join(directory,'style.txt'),library_root:this.store.directory,output_directory:directory,current_base:base,current_base_dir:baseDir,previous_version_id:current.id,uploaded_art:{uploaded_at:now(),files}};
+  fs.writeFileSync(request.style_file,direction.text);fs.writeFileSync(path.join(directory,'request.json'),JSON.stringify(request,null,2));
+  const note='Uploaded artwork · '+files.map(f=>f.original_name).join(' / ');this.store.run("INSERT INTO jobs(id,deck_id,card_id,type,status,instructions,version_id,directory,created_at,started_at) VALUES(?,?,?,'compose','running',?,?,?,?,?)",jobId,deck.id,cardId,note,versionId,directory,now(),now());this.store.run('UPDATE jobs SET art_set_id=? WHERE id=?',deck.active_art_set_id,jobId);this.queue.activeJobs.set(jobId,{id:jobId,card_id:cardId,generation_provider:'local',child:null});this.store.event(jobId,'running','Composing your uploaded artwork with this card’s current text, frame and controls.');this.notify();
+  try{const job=this.store.get('SELECT * FROM jobs WHERE id=?',jobId),output=await this.queue.process(this.queue.python,[path.join(this.root,'studio/upload_artwork.py'),path.join(directory,'request.json')],'',job,false);if(this.queue.isCancelled(jobId))return {cancelled:true};const verified=JSON.parse(output.trim().split('\n').at(-1));for(const field of ['image_path','frame_path','manifest_path','report_path'])if(!inside(directory,verified[field]))throw new Error('Uploaded-art artifact escaped the version directory.');this.store.transaction(()=>{this.store.addVersion(cardId,{...verified,id:versionId,job_id:jobId,note,style_text:direction.text,scene:{},customization_json:target.customization,source_type:'custom',art_provider:'user-upload'});this.store.run('UPDATE cards SET name=? WHERE id=?',verified.summary.name,cardId);this.store.run("UPDATE jobs SET status='succeeded',finished_at=? WHERE id=?",now(),jobId);this.store.event(jobId,'succeeded','Uploaded artwork composed as a new version.');});return {version_id:versionId,job_id:jobId};}
+  catch(e){if(!this.queue.isCancelled(jobId)){this.store.run("UPDATE jobs SET status='failed',error=?,finished_at=? WHERE id=?",String(e.message).slice(-6000),now(),jobId);this.store.event(jobId,'failed',e.message);}throw e;}
+  finally{this.queue.activeJobs.delete(jobId);this.notify();this.queue.schedule();}
+ }
+ // Use the uploaded image as the finished card: no deck frame, renderer or AI. Normalised to sRGB at native resolution.
+ async ingest(target,deck,uploads){
+  const versionId=id(),directory=path.join(this.store.directory,'decks',deck.id,'cards',target.id,'versions',versionId);fs.mkdirSync(directory,{recursive:true});
+  try{
+   const sources=uploads.map((u,i)=>{const file=path.join(directory,`uploaded-card-${i}.source${u.ext}`);fs.writeFileSync(file,u.bytes);return file;}),requestFile=path.join(directory,'import-request.json');
+   fs.writeFileSync(requestFile,JSON.stringify({files:sources,directory,bleed_mm:0}));
+   let stdout;try{({stdout}=await run(this.queue.python,[path.join(this.root,'studio/image_import.py'),requestFile],{timeout:120000,maxBuffer:1000000}));}
+   catch(e){throw new Error('Could not read the uploaded image: '+String(e.stderr||e.message).trim().split('\n').at(-1).replace(/^\w+(Error|Exception):\s*/,''));}
+   const faces=JSON.parse(stdout.trim().split('\n').at(-1)).faces.map((f,i)=>({...f,name:i?'Back':target.name,original_filename:uploads[i].name,source_path:sources[i]}));
+   for(const f of faces)if(!inside(directory,f.image_path))throw new Error('Imported image escaped the version directory.');
+   const provenance={kind:'uploaded-card-image',provider:'user-upload',uploaded_at:now(),faces,notes:'User-supplied finished card image used directly; no deck frame, renderer or AI generation.'};
+   const report=path.join(directory,'report.json'),manifest=path.join(directory,'manifest.json');fs.writeFileSync(report,JSON.stringify(provenance,null,2));fs.writeFileSync(manifest,JSON.stringify(provenance,null,2));
+   if(this.store.get("SELECT id FROM jobs WHERE card_id=? AND status IN ('queued','running')",target.id))throw new Error('Wait for or cancel this card’s current job before changing its artwork.');
+   const metadata=JSON.parse(target.metadata||'{}'),note='Uploaded card image · '+uploads.map(u=>u.name).join(' / ');
+   this.store.transaction(()=>{this.store.addVersion(target.id,{id:versionId,source_type:'imported',art_provider:'user-upload',image_path:faces[0].image_path,manifest_path:manifest,report_path:report,faces:faces.length>1?faces:[],summary:{...metadata,name:target.name,uploaded_image:provenance},note});});
+   this.notify();return {version_id:versionId,direct:true,faces};
+  }catch(e){fs.rmSync(directory,{recursive:true,force:true});throw e;}
+ }
 }
+

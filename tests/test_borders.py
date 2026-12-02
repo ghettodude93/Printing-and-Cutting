@@ -35,6 +35,44 @@ class BorderTests(unittest.TestCase):
         result,report=finish(source,{'style':'modern','width_mm':1.2},official=True)
         self.assertFalse(report['taper_applied'])
         self.assertEqual(result.tobytes(),source.tobytes())
+    def _rounded_scan(self,mode):
+        from PIL import ImageDraw
+        w,h=745,1040
+        mask=Image.new('L',(w,h),0);ImageDraw.Draw(mask).rounded_rectangle((0,0,w-1,h-1),radius=34,fill=255)
+        card=Image.new('RGB',(w,h),(20,20,20));ImageDraw.Draw(card).rectangle((30,30,w-31,h-31),fill='orange')
+        if mode=='RGBA':
+            card=card.convert('RGBA');card.putalpha(mask);return card
+        return Image.composite(card,Image.new('RGB',(w,h),'white'),mask)
+    def test_scan_corners_can_be_filled_square_black(self):
+        for mode in ('RGBA','RGB'):
+            source=self._rounded_scan(mode)
+            result,report=finish(source,{'style':'none','width_mm':0,'corners':'square'},official=True)
+            self.assertEqual(report['corners'],'square')
+            self.assertEqual(result.size,source.size)
+            for x,y in ((0,0),(744,0),(0,1039),(744,1039),(3,6)):
+                self.assertEqual(result.getpixel((x,y))[:3],(20,20,20),(mode,x,y))  # matches the scan's own black edge
+                if mode=='RGBA':self.assertEqual(result.getpixel((x,y))[3],255)
+            self.assertEqual(result.crop((60,60,685,980)).tobytes(),source.crop((60,60,685,980)).tobytes())
+            self.assertEqual(source.getpixel((0,0))[:3] if mode=='RGB' else source.getpixel((0,0))[3],(255,255,255) if mode=='RGB' else 0)
+    def test_light_edged_scans_get_pure_black_corners(self):
+        from PIL import ImageDraw
+        mask=Image.new('L',(745,1040),0);ImageDraw.Draw(mask).rounded_rectangle((0,0,744,1039),radius=34,fill=255)
+        card=Image.new('RGBA',(745,1040),(240,235,220,255));card.putalpha(mask)
+        result,_=finish(card,{'style':'none','corners':'square'},official=True)
+        self.assertEqual(result.getpixel((0,0)),(0,0,0,255))
+        self.assertEqual(result.getpixel((372,0)),(240,235,220,255))
+    def test_scan_corners_stay_rounded_by_default_and_custom_cards_ignore_corners(self):
+        source=self._rounded_scan('RGBA')
+        result,report=finish(source,{'style':'none','width_mm':0},official=True)
+        self.assertEqual(result.tobytes(),source.tobytes());self.assertNotIn('corners',report)
+        art=Image.new('RGB',(745,1040),'orange')
+        result,_=finish(art,{'style':'none','width_mm':0,'corners':'square'})
+        self.assertEqual(result.tobytes(),art.tobytes())
+    def test_square_corners_keep_full_bleed_opaque_art(self):
+        art=Image.new('RGB',(745,1040),(30,90,200))
+        result,_=finish(art,{'style':'none','width_mm':0,'corners':'square'},official=True)
+        self.assertEqual(result.getpixel((372,520)),(30,90,200))
+        self.assertEqual(result.getpixel((40,0)),(30,90,200))
     def test_white_frame_antialiasing_uses_straight_rgba_colour(self):
         result,_=finish(Image.new('RGBA',(745,1040)),{'style':'white','width_mm':1.2})
         partially_transparent=[pixel for pixel in result.crop((0,0,40,40)).getdata() if 0 < pixel[3] < 255]
