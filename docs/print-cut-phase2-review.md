@@ -33,6 +33,8 @@ The Epson ET-2900 network queue was present. Native printer queue inventory and 
 
 On Windows x64 build 26200, the targeted JavaScript run passed 44/44 tests and the print-export Python suite passed 5/5. The Edge end-to-end scenario covered non-motion probe, registration only, trial cut and measured completion through an injected fixture. The developer runtime used Node 24.22.3 and Python 3.12.14. The repository's Windows install script and CI require Python 3.11 for the pinned dependencies. The full Python suite on the developer runtime exercised 108 cases, with 101 passed, three assertions failed, one error and three skips. The four failures and three skips were already present after Phase 1.
 
+GitHub Actions on Windows Server 2025 with Node 24 and Python 3.11 passed all 44 targeted Studio tests and all five PDF regression tests. It compiled and smoke-tested the launcher and USB helper and uploaded the two binaries and their checksums. [Windows CI run](https://github.com/ghettodude93/Printing-and-Cutting/actions/runs/46959402954)
+
 | Area | Evidence | Status |
 | --- | --- | --- |
 | Windows USB helper | Compiled x64 on Windows. The helper passed identity and command whitelist self-tests and called SetupAPI enumeration. Windows PnP and USBPRINT returned no Portrait 4. | Windows build and discovery verified without hardware. Bidirectional device I/O remains physically unverified. |
@@ -40,7 +42,7 @@ On Windows x64 build 26200, the targeted JavaScript run passed 44/44 tests and t
 | Queue and controls | Windows Edge ran both the normal print flow and native controls with a separately injected test transport. Service tests exercise qualified and unqualified trials, measured records, concurrency, cancellation and interrupted jobs. | Implemented and automatically tested. No simulated completion constitutes physical validation. |
 | Standard Printing | Dedicated selection, tray, PDF and UI tests exercised existing settings, export and saved-artwork behavior. | Targeted tests passed. |
 | Glossy media, duplex and density | Layouts, profiles and proofs remain available. Native mode uses conservative Type 2 marks. | No stock or real cut tested. |
-| Printing and packaging | Windows queue inventory, unchanged PDF print path, reproducible native launcher and helper build with checksums. | Local package smoke-tested. Direct spool submission, hosted CI and a self-contained distro are outstanding. |
-| Publication | Remote `main` resolves to the original baseline. Native Git has no usable credentials, and the connected integration returned HTTP 403 on creating `portrait-4`. | Local commits, verified patch and prerequisite Git bundle. No remote development branch or draft PR. |
+| Printing and packaging | Windows queue inventory, unchanged PDF print path, reproducible native launcher and helper build with checksums. | Local and hosted Windows smoke tests passed. Direct spool submission and a self-contained distro are outstanding. |
+| Publication | The authenticated Git push published the existing development commits on `portrait-4`. Draft PR #1 targets the fork's `main`. | [Published draft pull request](https://github.com/ghettodude93/Printing-and-Cutting/pull/1). The verified patch and prerequisite Git bundle remain available for offline use. |
 
 See [bench setup and physical validation](print-cut-native.md) and the accompanying test logs for command output.
