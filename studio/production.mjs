@@ -76,7 +76,7 @@ export class Production{
       if(!profile[field])throw Error('Record the actual '+field.replaceAll('_',' ')+' before saving validation.');
     }
     const record={...trialEvidence(evidence),signature:plan.signature,paper:plan.paper,capacity:plan.capacity,
-      settings:plan.settings,custom_placements:plan.custom_placements,date:at()};
+      settings:plan.settings,slots:plan.slots,custom_placements:plan.custom_placements,date:at()};
     if(plan.settings.native){
       const {count}=this.store.get(`SELECT count(*) AS count FROM
         (SELECT DISTINCT batch_id,number FROM cut_native_jobs WHERE signature=? AND status='measured'
@@ -171,9 +171,19 @@ export class Production{
     try{
       return await this.native.session(device,abort.signal,async protocol=>{
         const firmware=await protocol.firmware(),status=await protocol.status();
-        return {device,firmware,status};
+        this.lastProbe={device,firmware,status};
+        return this.lastProbe;
       });
     }finally{this.probeAbort=null;}
+  }
+
+  enableBench({device,confirm}){
+    if(confirm!==true||!this.native?.available||!isDeviceId(device)||this.lastProbe?.device!==device)
+      throw Error('Check the connected cutter before enabling a supervised session.');
+    if(this.activeNative||this.probeAbort||this.locked)throw Error('Wait for the current operation to finish.');
+    this.benchDevice=device;
+    this.native.bench=true;
+    return {enabled:true};
   }
 
   nativeQualified(job){
@@ -184,9 +194,11 @@ export class Production{
   beginNative(id,n,request,job){
     const {confirm,mode}=request;
     if(this.closing||!this.native?.bench)throw Error('Physical motion requires locally enabling the Portrait 4 bench gate.');
+    if(this.benchDevice&&this.benchDevice!==job.device)throw Error('Enable a supervised session for the cutter assigned to this batch.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
     const qualified=this.nativeQualified(job);
+    if(job.compact&&!qualified)throw Error('Qualify the cutter on a standard-mark trial sheet before using compact registration marks.');
     if(mode==='trial'&&!qualified&&(job.paths.length!==1||job.tool.passes!==1))
       throw Error('Qualify the cutter first with one card and a single-pass trial.');
     if(mode==='cut'&&(!qualified||!this.validations().some(r=>r.native===true&&r.signature===job.signature)))

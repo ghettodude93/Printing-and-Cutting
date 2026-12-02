@@ -4,7 +4,7 @@ import {ChatStudio} from './chat.js?v=20261030-isolation-2';
 import {FrameEditor} from './frame-editor.js?v=20261112-panel-bottom';
 import {compareScenes} from './scenes.js';
 import {analyzeDeck,cardData,manaValue,cardRoles} from './analysis.js';
-import {cutOptions,initializeCutForm,cutChange,collectCutSettings,renderCutPreview,openCutBatch,cutAction} from './print-cut.js';
+import {cutOptions,initializeCutForm,cutChange,collectCutSettings,renderCutPreview,openCutBatch,cutAction,cutPending,prepareCutExport} from './print-cut.js';
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons={
@@ -308,22 +308,30 @@ async function printDeck(target=null,selection=null,tray=false){
   initializeCutForm(form);
   await updatePrintPreview();
 }
-async function updatePrintPreview(){
+async function updatePrintPreview({keepDownload=false}={}){
   const form=$('#print-form');if(!form)return;
-  showPrintDownload(null);
+  if(!keepDownload)showPrintDownload(null);
   const settings=printSettings(),signature=JSON.stringify(settings);
+  if(settings.production_mode==='cut')cutPending(form);
   try{
     const p=await api(printAPI('preview','print-preview'),{method:'POST',body:settings});if($('#print-form')!==form||!$('#print-preview')||JSON.stringify(printSettings())!==signature)return;
-    if(p.mode==='cut')return renderCutPreview(form,p,$('#print-preview'));
+    if(p.mode==='cut')return renderCutPreview(form,p,$('#print-preview'),undefined,signature);
+    $('#print-preview').classList.remove('cut-preview-pane');
     showPrintDownload(p.saved_export);
     const page=p.selected_pages?.[0]||1,isBack=p.face_mode==='duplex'&&page%2===0,sheet=p.face_mode==='duplex'?Math.floor((page-1)/2):page-1;
     const count=page>p.pages?0:Math.max(0,Math.min(p.per_page,p.count-sheet*p.per_page));
     const rects=Array.from({length:count},(_,i)=>{let column=i%p.columns,row=Math.floor(i/p.columns);if(isBack){if((p.height>=p.width)===(p.duplex_edge==='long'))column=p.columns-1-column;else row=p.rows-1-row;}const x=p.offset_x+column*(p.card_width+2*p.bleed+p.gap),y=p.offset_y+row*(p.card_height+2*p.bleed+p.gap);return `<rect x="${x}" y="${y}" width="${p.card_width+2*p.bleed}" height="${p.card_height+2*p.bleed}" rx="1"/>`;}).join('');
     $('#print-preview').innerHTML=`<svg class="print-sheet" viewBox="0 0 ${p.width} ${p.height}" aria-label="Layout of PDF page ${page}"><rect class="sheet-paper" width="${p.width}" height="${p.height}"/>${page>p.pages&&p.calibration?`<rect x="20" y="${p.height-130}" width="100" height="100"/>`:rects}</svg><div><strong>${p.count} ${p.face_mode==='separate'?'card faces':p.selected_pages?'copies in layout':'card copies'} · ${p.output_pages} PDF page${p.output_pages===1?'':'s'}</strong>${p.selected_pages?`<p>Pages ${esc(p.selected_pages.join(', '))} from ${p.total_pages} total</p>`:''}<p>${p.columns} columns × ${p.rows} rows · ${p.per_page} cards per sheet<br>${p.card_width} × ${p.card_height} mm trim<br>${p.width} × ${p.height} mm paper</p>${p.calibration?'<p>Includes a calibration page when selected.</p>':''}${p.missing.length?`<p class="error-copy">${p.missing.length} entries have no image: ${esc(p.missing.slice(0,5).join(', '))}${p.missing.length>5?'…':''}. Generate them or enable skipping.</p>`:''}</div>`;
-  }catch(e){if($('#print-form')===form&&$('#print-preview')&&JSON.stringify(printSettings())===signature)$('#print-preview').textContent=e.message;}
+  }catch(e){
+    if($('#print-form')!==form||!$('#print-preview')||JSON.stringify(printSettings())!==signature)return;
+    if(settings.production_mode==='cut')cutPending(form,e.message);
+    else $('#print-preview').textContent=e.message;
+  }
 }
 async function downloadPrint(){
-  const settings={...printSettings(),download_mode:'link'};
+  const form=$('#print-form');
+  const current=printSettings();
+  const settings={...(current.production_mode==='cut'?prepareCutExport(form,current):current),download_mode:'link'};
   const capabilities=await api('/api/bootstrap');
   if(!capabilities.print_download_links||(settings.packaging==='per_page'&&!capabilities.print_page_links))throw new Error('Studio’s server needs a restart to download print files. Restart Studio with npm start, refresh this page, and try again.');
   const response=await fetch(state.printTray?'/api/print/pdf':`/api/decks/${state.printTarget?.deckId||state.printDeckContext?.deckId||state.deck.id}/print.pdf`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':state.token},body:JSON.stringify(settings)});
@@ -331,7 +339,7 @@ async function downloadPrint(){
   if(response.headers.get('content-type')?.split(';')[0].trim()!=='application/json'){await response.body?.cancel();throw new Error('The server returned an unexpected print format. Restart Studio, refresh this page, and export again.');}
   const result=await response.json();
   showPrintDownload(result,true);
-  if(result.batch_id)await openCutBatch($('#print-form'),api,result.batch_id);
+  if(result.batch_id)await openCutBatch(form,api,result.batch_id,true);
   if(settings.packaging==='per_page'){toast('Print sheets are ready. Choose Open & print or Download for a sheet.');return;}
   const link=document.createElement('a');link.href=result.download_url;link.download=result.filename;
   document.body.appendChild(link);link.click();link.remove();
@@ -546,7 +554,7 @@ document.addEventListener('click',async event=>{
     else if(action.startsWith('cut-')){
       const form=$('#print-form');
       button.disabled=true;
-      try{await cutAction(form,button,{api,settings:printSettings(),validationUrl:printAPI('cut-validation','cut-validation'),refresh:updatePrintPreview,toast});}
+      try{await cutAction(form,button,{api,settings:printSettings(),validationUrl:printAPI('cut-validation','cut-validation'),refresh:updatePrintPreview,toast,prepare:downloadPrint});}
       finally{button.disabled=false;}
     }
     else if(action==='duplicate-deck'){const d=await api(`/api/decks/${state.deck.id}/duplicate`,{method:'POST',body:{}});closeModal();location.hash='deck/'+d.id;toast('Deck duplicated.');}
@@ -686,7 +694,9 @@ document.addEventListener('change',async event=>{
     if(el.name==='print_scope'){const picker=document.querySelector('[data-print-cards]');picker.hidden=el.value!=='selected';picker.open=el.value==='selected';}
     if(el.name==='print_scope'||el.name==='print_card'){const range=$('#print-form [name=page_range]');if(range)range.value='';}
     if(el.closest('#print-form')&&!el.matches('[data-cut-page]')){
+      if(el.matches('[data-cut-page],[data-cut-overlay]'))return;
       cutChange(el.form,el);
+      cutPending(el.form);
       clearTimeout(printPreviewTimer);printPreviewTimer=setTimeout(()=>updatePrintPreview().catch(e=>toast(e.message,true)),300);
     }
   }catch(e){toast(e.message,true);}
@@ -694,6 +704,7 @@ document.addEventListener('change',async event=>{
 document.addEventListener('input',event=>{
   const el=event.target;
   if(el.matches('#print-form input[name^="cut_"][type="number"]')&&!['cut_trials','cut_trim_error','cut_alignment_error'].includes(el.name)){
+    cutPending(el.form);
     clearTimeout(printPreviewTimer);printPreviewTimer=setTimeout(()=>updatePrintPreview().catch(e=>toast(e.message,true)),300);
   }
   if(el.matches('[data-print-search]')){document.querySelectorAll('[data-print-card-name]').forEach(row=>{row.hidden=!row.dataset.printCardName.includes(el.value.toLowerCase());});return;}

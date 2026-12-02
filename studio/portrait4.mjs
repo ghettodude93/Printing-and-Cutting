@@ -42,12 +42,8 @@ export function nativeTool({force=10,speed=4,passes=1}={}){
 
 export function makeNativeJob(plan,sheetNumber,job){
   const reg=job.registration;
-  // Keep the source-supported Type 2 mark geometry. A4 changes only the two
-  // measured spans, and needs independent operator validation.
-  const paper=plan.paper==='Letter'?[215.9,279.4,184.1,247.6]:plan.paper==='A4'?[210,297,178.2,265.2]:null;
-  if(!paper||reg?.id!=='type-2-sangala-trial-v1'||reg.inset!==15.9||reg.arm!==20||reg.stroke!==.5||
-    reg.square!==5||reg.mat_width!==paper[0]||reg.mat_height!==paper[1]||reg.span_x!==paper[2]||reg.span_y!==paper[3])
-    throw Error('Use the native bench registration profile: Letter or A4, 15.9 mm inset, 20 mm arms and 0.5 mm strokes.');
+  const pattern=portraitRegistration(reg,plan.paper);
+  if(!pattern)throw Error('The native bench registration profile must use Standard or Compact marks on Letter or A4.');
   const device=plan.profile?.cutter,firmware=plan.profile?.firmware,profile=plan.settings.native;
   if(!isDeviceId(device)||!hasFirmware(firmware)||profile?.protocol!==PORTRAIT_PROTOCOL)
     throw Error('Probe the native cutter and save its USB identity, firmware and native tool profile before exporting this batch.');
@@ -75,7 +71,8 @@ export function makeNativeJob(plan,sheetNumber,job){
     occupied.push(span);
     return [`M${coords[0]}`,...coords.slice(1).map(p=>`D${p}`),`M${coords.at(-1)}`];
   });
-  return {device,firmware,tool:nativeTool(profile),paths,signature:plan.signature,span:[mm(reg.span_y),mm(reg.span_x)]};
+  return {device,firmware,tool:nativeTool(profile),paths,signature:plan.signature,span:[mm(reg.span_y),mm(reg.span_x)],
+    compact:pattern.inset===10};
 }
 
 class UsbHelperSession{
@@ -192,10 +189,10 @@ export class PortraitProtocol{
         'FF1,0,1','FF1,1,1',`FX${force},1`,'TJ3','FC18,1,1'));
     }
     if(await this.status()!=='ready')throw Error('Portrait 4 did not report ready after setup.');
-    await this.#write(frame('TB50,0','TB99','TB52,2','TB51,400','TB53,10','TB55,1'));
+    await this.#write(frame('TB50,0','TB99','TB52,2',job.compact?'TB51,200':'TB51,400','TB53,10','TB55,1'));
     // Window from the source's Portrait model optical approach: 15.9 - 10 mm
     // down-page, and 15.9 - 10 - 30 mm on the carriage axis.
-    await this.#write(frame(`TB123,${job.span},118,-482`));
+    await this.#write(frame(`TB123,${job.span},${job.compact?'0,-600':'118,-482'}`));
     const result=await this.#reply(this.scanMs);
     if(result==='    0'&&!this.#reader.pending){if(!scanOnly)this.#registeredJob=job;return true;}
     if(result==='    1'&&!this.#reader.pending)return false;
@@ -251,3 +248,4 @@ export function windowsPortrait(root,env=process.env){
     }
   };
 }
+import {portraitRegistration} from './cut-registration.mjs';

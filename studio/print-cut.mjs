@@ -1,10 +1,10 @@
 import {createHash} from 'node:crypto';
 import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
+import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
-const PAPERS = {Letter:[215.9,279.4],A4:[210,297]};
 const MAX_SLOTS = Math.floor(Math.max(...Object.values(PAPERS).map(([w,h])=>w*h))/(20*20));
 const round = value => Math.round(value * 100) / 100;
 const order = (a,b) => a.y-b.y || a.x-b.x || a.rotation-b.rotation;
@@ -132,7 +132,7 @@ function clearance(slots,g,c){
 
 // Bounded shelf enumeration on both axes. Anchors include the centre, physical
 // limits, and exclusion edges so a blocked slot need not discard an entire row.
-function candidates(c,g){
+function candidates(c,g,optimize=false){
   const bounds=rect(Math.max(g.printable.x,g.cuttable.x-c.bleed),Math.max(g.printable.y,g.cuttable.y-c.bleed),
     Math.min(right(g.printable),right(g.cuttable)+c.bleed)-Math.max(g.printable.x,g.cuttable.x-c.bleed),
     Math.min(bottom(g.printable),bottom(g.cuttable)+c.bleed)-Math.max(g.printable.y,g.cuttable.y-c.bleed));
@@ -148,7 +148,11 @@ function candidates(c,g){
     const ranked=slots.map(r=>({r,score:scoreFor(r)})).sort((a,b)=>b.score-a.score||order(a.r,b.r));
     for(let n=1;n<=ranked.length;n++){
       const {score}=ranked[n-1];
-      if(!best.has(n)||score>best.get(n).score)best.set(n,{slots:ranked.slice(0,n).map(item=>item.r).sort(order),score});
+      const picked=ranked.slice(0,n).map(item=>item.r).sort(order);
+      const rotations=new Set(picked.map(r=>r.rotation)).size;
+      const alignment=new Set(picked.map(r=>r.x)).size+new Set(picked.map(r=>r.y)).size;
+      const rank=optimize?score-(rotations-1)*4-alignment*.45:score;
+      if(!best.has(n)||rank>best.get(n).rank)best.set(n,{slots:picked,score,rank});
     }
   }
   for(const transpose of [false,true]){
@@ -197,6 +201,13 @@ function candidates(c,g){
             starts.add(right(z));
             starts.add(round(z.x-w));
           }
+          if(optimize){
+            for(let used=1;used<columns;used++){
+              const span=round(used*w+(used-1)*c.gap);
+              starts.add(round(box.x+(box.w-span)/2));
+              starts.add(round(right(box)-span));
+            }
+          }
           let chosen=[],score=-Infinity;
           for(const x of starts){
             const slots=[];
@@ -215,6 +226,55 @@ function candidates(c,g){
         }
         if(placed.length)remember(placed);
       }
+    }
+  }
+  if(optimize)for(const rotation of rotations){
+    const w=round((rotation?c.card_height:c.card_width)+2*c.bleed);
+    const h=round((rotation?c.card_width:c.card_height)+2*c.bleed);
+    const maxX=Math.floor(round(bounds.w+c.gap)/round(w+c.gap)+1e-9);
+    const maxY=Math.floor(round(bounds.h+c.gap)/round(h+c.gap)+1e-9);
+    for(let nx=1;nx<=Math.min(9,maxX);nx++)for(let ny=1;ny<=Math.min(9,maxY);ny++){
+      if(nx*ny>9)continue;
+      const spanX=nx*w+(nx-1)*c.gap,spanY=ny*h+(ny-1)*c.gap;
+      const anchors=(start,size,span)=>[start,round(start+(size-span)/2),round(start+size-span)];
+      for(const x of anchors(bounds.x,bounds.w,spanX))for(const y of anchors(bounds.y,bounds.h,spanY)){
+        const slots=[];
+        for(let row=0;row<ny;row++)for(let col=0;col<nx;col++){
+          const slot={...rect(x+col*(w+c.gap),y+row*(h+c.gap),w,h),rotation};
+          if(validSlot(slot,c,g))slots.push(slot);
+        }
+        remember(slots);
+      }
+    }
+  }
+  // Extend the shelf search with a bounded corner frontier. Adjacent cards
+  // can have independent top and left edges. The bound keeps preview work stable.
+  if(optimize&&best.size>=5&&best.size<9&&rotations.length>1){
+    const dimensions=rotations.map(rotation=>({rotation,w:round((rotation?c.card_height:c.card_width)+2*c.bleed),
+      h:round((rotation?c.card_width:c.card_height)+2*c.bleed)}));
+    const separated=(a,b)=>round(Math.max(a.x-right(b),b.x-right(a),a.y-bottom(b),b.y-bottom(a)))>=c.gap;
+    let frontier=[[]];
+    for(let depth=0;frontier.length&&depth<9;depth++){
+      const next=new Map();
+      for(const state of frontier)for(const size of dimensions){
+        const xs=new Set([bounds.x,round(right(bounds)-size.w),round(bounds.x+(bounds.w-size.w)/2)]);
+        const ys=new Set([bounds.y,round(bottom(bounds)-size.h),round(bounds.y+(bounds.h-size.h)/2)]);
+        for(const r of [...g.exclusions,...state]){
+          const gap=state.includes(r)?c.gap:0;
+          xs.add(round(right(r)+gap));xs.add(round(r.x-size.w-gap));
+          ys.add(round(bottom(r)+gap));ys.add(round(r.y-size.h-gap));
+        }
+        for(const x of xs)for(const y of ys){
+          const slot={...rect(x,y,size.w,size.h),rotation:size.rotation};
+          if(!inside(slot,bounds)||!validSlot(slot,c,g)||!state.every(r=>separated(r,slot)))continue;
+          const slots=[...state,slot].sort(order);
+          const key=slots.map(r=>[r.x,r.y,r.rotation].join(',')).join(';');
+          if(!next.has(key))next.set(key,{slots,score:Math.min(...slots.map(scoreFor))});
+        }
+      }
+      frontier=[...next.values()].sort((a,b)=>b.score-a.score).slice(0,20).map(r=>r.slots);
+      for(const slots of frontier)remember(slots);
+      if(best.has(9))break;
     }
   }
   return best;
@@ -250,37 +310,61 @@ export function simulationJob(plan,number){
   return {schema:SCHEMA,registration,sheet:number,paths:sheet.mat_trims.map(trim=>cutPolyline(trim,plan.radius))};
 }
 
-export function planCut(input,entries,records=[]){
-  const c=settingsOf(input),g=sheetGeometry(c);
-  const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
-  const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
-  const count=printCount(entries,c),limit=c.face_mode==='separate'?2000:1000;
-  if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
-  const layouts=candidates(c,g);
-  const target=selection==='custom'?number(input.cut_capacity??6,1,MAX_SLOTS,'Custom capacity'):Number(selection);
-  if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
-  const presetFor=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots});
-  const verified=(capacity,layout)=>records.find(r=>r.signature===presetFor(capacity,layout));
-  if(selection==='custom'&&input.cut_placements!==undefined){
-    const layout=placementLayout(input.cut_placements,c,g);
-    if(layout.slots.length!==target)throw Error('The number of custom placements must match the requested capacity.');
-    layouts.set(target,layout);
-  }
-  if(selection==='auto'){
-    for(const record of records){
-      if(!record.custom_placements||record.paper!==c.paper)continue;
+function findLayout(base,input,selection,target,records,allowAlternative){
+  const optimize=input.cut_registration==='auto';
+  const choices=[];
+  const manual=selection==='custom'&&input.cut_placements!==undefined;
+  // Explicit Custom placements retain their chosen frame and are checked strictly.
+  for(const profile of optimize&&!manual?REGISTRATION_PROFILES:[base]){
+    const c={...base,inset:profile.inset,arm:profile.arm,stroke:profile.stroke};
+    let g;
+    try{g=sheetGeometry(c);}catch(error){if(optimize&&!manual)continue;throw error;}
+    const sign=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots});
+    const add=(capacity,layout)=>{
+      const signature=sign(capacity,layout),validation=records.find(r=>r.signature===signature)??null;
+      const qualified=Boolean(validation&&(!c.native||validation.native===true));
+      choices.push({capacity,layout,c,g,signature,validation,qualified});
+    };
+    if(manual){
+      const layout=placementLayout(input.cut_placements,c,g);
+      if(layout.slots.length!==target)throw Error('The number of custom placements must match the requested capacity.');
+      add(target,layout);
+      continue;
+    }
+    for(const entry of candidates(c,g,optimize))add(...entry);
+    const saved=records.filter(r=>r.paper===c.paper);
+    // Preserve Phase 2 signatures, including records saved before trim coordinates were recorded.
+    if(optimize&&saved.some(r=>!r.slots&&!r.custom_placements))
+      for(const entry of candidates(c,g))add(...entry);
+    for(const record of saved){
+      if(!(record.slots||record.custom_placements))continue;
       try{
-        const layout=placementLayout(record.custom_placements,c,g),n=layout.slots.length,current=layouts.get(n);
-        if(presetFor(n,layout)===record.signature&&(!current||!verified(n,current)||layout.score>current.score))layouts.set(n,layout);
-      }catch{/* Saved geometry may be incompatible with current dimensions. */}
+        const layout=placementLayout(record.slots||record.custom_placements,c,g);
+        if(layout.slots.length===record.capacity&&sign(record.capacity,layout)===record.signature)add(record.capacity,layout);
+      }catch{/* Measurements from a different layout remain available in their original batches. */}
     }
   }
-  const possible=[...layouts.keys()].sort((a,b)=>b-a);
-  const bestValidated=selection==='auto'?possible.find(n=>verified(n,layouts.get(n))):null;
-  const capacity=selection==='auto'?(bestValidated??possible.find(n=>n<=6)):target;
-  const layout=layouts.get(capacity);
-  if(!layout)throw Error(`The requested layout cannot fit with these dimensions, orientations, margins and registration exclusions. This search found layouts for ${possible.length?possible.join(', '):'no'} cards per sheet.`);
-  const signature=presetFor(capacity,layout),validation=verified(capacity,layout)??null;
+  const possible=[...new Set(choices.map(x=>x.capacity))].sort((a,b)=>b-a);
+  choices.sort((a,b)=>Number(b.qualified)-Number(a.qualified)||b.capacity-a.capacity||b.c.inset-a.c.inset||
+    (b.layout.rank??b.layout.score)-(a.layout.rank??a.layout.score)||a.signature.localeCompare(b.signature));
+  let selected=selection==='auto'?choices.find(x=>x.qualified||x.capacity<=(optimize?9:6)):choices.find(x=>x.capacity===target);
+  const unavailable=!selected;
+  if(!selected&&allowAlternative&&!manual&&selection!=='custom')selected=choices.find(x=>x.capacity<=9);
+  if(!selected)throw Error(`The requested layout cannot fit with these dimensions, orientations, margins and registration exclusions. This search found layouts for ${possible.length?possible.join(', '):'no'} cards per sheet.`);
+  return {...selected,possible,unavailable,maximumTrial:possible.find(n=>n<=9)??null,
+    maximumValidated:Math.max(0,...choices.filter(x=>x.qualified).map(x=>x.capacity))||null};
+}
+
+export function planCut(input,entries,records=[],{allowAlternative=false}={}){
+  const base=settingsOf(input);
+  const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
+  const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
+  const count=printCount(entries,base),limit=base.face_mode==='separate'?2000:1000;
+  if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
+  const target=selection==='custom'?number(input.cut_capacity??6,1,MAX_SLOTS,'Custom capacity'):Number(selection);
+  if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
+  const {c,g,layout,capacity,signature,validation,possible,unavailable,maximumTrial,maximumValidated}=
+    findLayout(base,input,selection,target,records,allowAlternative);
   const stale=!validation&&records.some(r=>r.paper===c.paper&&r.capacity===capacity);
   const settings={...c,registration:g.registration};
   const positions=layout.slots.map(b=>{
@@ -328,10 +412,17 @@ export function planCut(input,entries,records=[]){
       pages.push({number:pages.length+1,side:reverse?'alignment-reverse':'alignment-first',cards:[],marks:[],proof:{crosses}});
     }
   }
-  const selected_pages=printPageRange(input.page_range,pages.length);
+  const trialPages=input.cut_trial===true&&!validation&&!input.page_range?
+    pages.filter(p=>p.sheet&&p.sheet<=3).map(p=>p.number):null;
+  const selected_pages=unavailable?null:trialPages?.length?trialPages:printPageRange(input.page_range,pages.length);
+  const slots=positions.map(({front})=>({x:front.trim.x,y:front.trim.y,rotation:front.rotation}));
   const custom_placements=selection==='custom'&&input.cut_placements!==undefined?
-    positions.map(({front})=>({x:front.trim.x,y:front.trim.y,rotation:front.rotation})):null;
+    slots:null;
+  const nativeProfile=portraitRegistration(g.registration,c.paper);
   return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation,stale,capacity,custom_placements,
+    slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,
+    maximum_validated:maximumValidated,registration_profile:nativeProfile?.name??'Manual marks',
+    native_geometry:Boolean(nativeProfile)&&capacity<=9,
     width:g.width,height:g.height,printable:g.printable,cuttable:g.cuttable,exclusions:g.exclusions,
     ...c,packaging,count,selected_pages,output_pages:selected_pages?.length??pages.length,total_pages:pages.length,
     pages,sheets,available_capacities:possible,occupied_percent:round(100*capacity*c.card_width*c.card_height/(g.width*g.height))};

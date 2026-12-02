@@ -198,12 +198,12 @@ internal static class PortraitUsb
         var commands = Encoding.ASCII.GetString(bytes,0,bytes.Length-1).Split((char)3);
         foreach (string command in commands)
         {
-            if (Regex.IsMatch(command,@"\A(?:FG|TG11|FN0|TB50,0|\\0,0|Z6096,4318|FX(?:[1-9]|1[0-9]|20),1|TJ[03]|!(?:[1-9]|10),1|FC(?:0|18),1,1|FE0,1|FF1,[01],1|TB99|TB52,2|TB51,400|TB53,10|TB55,1|TB123,(?:4952,3682|5304,3564),118,-482)\z"))
+            if (Regex.IsMatch(command,@"\A(?:FG|TG11|FN0|TB50,0|\\0,0|Z6096,4318|FX(?:[1-9]|1[0-9]|20),1|TJ[03]|!(?:[1-9]|10),1|FC(?:0|18),1,1|FE0,1|FF1,[01],1|TB99|TB52,2|TB51,(?:200|400)|TB53,10|TB55,1|TB123,(?:(?:4952,3682|5304,3564),118,-482|(?:5188,3918|5540,3800),0,-600))\z"))
                 continue;
             if (!Regex.IsMatch(command,@"\A[MD][0-9]{1,4},[0-9]{1,4}\z")) return false;
             var point = command.Substring(1).Split(',');
-            if (Int32.Parse(point[0],CultureInfo.InvariantCulture)>5304 ||
-                Int32.Parse(point[1],CultureInfo.InvariantCulture)>3682) return false;
+            if (Int32.Parse(point[0],CultureInfo.InvariantCulture)>5540 ||
+                Int32.Parse(point[1],CultureInfo.InvariantCulture)>3918) return false;
         }
         return true;
     }
@@ -218,7 +218,8 @@ internal static class PortraitUsb
                     Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113fa#example") ||
                     !Allowed(Encoding.ASCII.GetBytes("FG\x03")) || Allowed(Encoding.ASCII.GetBytes("FY1\x03")) ||
                     !Allowed(Encoding.ASCII.GetBytes("TB123,4952,3682,118,-482\x03")) ||
-                    Allowed(Encoding.ASCII.GetBytes("D5305,3682\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
+                    !Allowed(Encoding.ASCII.GetBytes("TB123,5188,3918,0,-600\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("D5541,3918\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
                     throw new IOException("USB helper fixture failed.");
                 Reply("OK"); return 0;
             }

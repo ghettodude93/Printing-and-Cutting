@@ -2,6 +2,9 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -43,8 +46,11 @@ internal static class Launcher
             string adjacentNode = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "node.exe");
             string node = Runtime("CARD_STUDIO_NODE", File.Exists(adjacentNode) ? adjacentNode :
                 Path.Combine(root, "runtime", "node.exe"), "node.exe");
-            string python = Runtime("CARDFORGE_PYTHON", Path.Combine(root, ".venv", "Scripts", "python.exe"), "python.exe");
+            string embedded = Path.Combine(root, "runtime", "python", "python.exe");
+            string python = Runtime("CARDFORGE_PYTHON", File.Exists(embedded)?embedded:Path.Combine(root, ".venv", "Scripts", "python.exe"), "python.exe");
             string library = Environment.GetEnvironmentVariable("CARD_STUDIO_LIBRARY");
+            string libraryFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Card-Studio.library.txt");
+            if (String.IsNullOrWhiteSpace(library) && File.Exists(libraryFile)) library = File.ReadAllText(libraryFile).Trim();
             if (String.IsNullOrWhiteSpace(library)) library = Path.Combine(root, "library");
             library = Path.GetFullPath(library);
             string lockKey;
@@ -56,8 +62,14 @@ internal static class Launcher
                 bool owns;
                 try { owns = guard.WaitOne(0); }
                 catch (AbandonedMutexException) { owns = true; }
-                if (!owns) throw new InvalidOperationException("Card Studio is already running for this library. Open it from the notification area.");
-                return Start(node, python, entry, root, library, smoke);
+                string pipe = "CardStudio-" + lockKey;
+                if (!owns)
+                {
+                    Activate(pipe, smoke);
+                    return 0;
+                }
+                if (Array.IndexOf(args,"--activation-test")>=0) throw new InvalidOperationException("No existing instance was available.");
+                return Start(node, python, entry, root, library, pipe, smoke, Array.IndexOf(args,"--activation-host-test")>=0);
             }
         }
         catch (Exception error)
@@ -73,7 +85,29 @@ internal static class Launcher
         }
     }
 
-    private static int Start(string node, string python, string entry, string root, string library, bool smoke)
+    private static void Activate(string pipe, bool test)
+    {
+        using (var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous))
+        {
+            try { client.Connect(30000); }
+            catch (TimeoutException) { throw new InvalidOperationException("Card Studio is already running. Open it from the notification area while its interface finishes starting."); }
+            client.WriteByte(test? (byte)2 : (byte)1);
+            var ack=new byte[1];
+            var read=client.ReadAsync(ack,0,1);
+            if(!read.Wait(5000)||read.Result!=1||ack[0]!=1)throw new InvalidOperationException("Card Studio did not acknowledge the reopen request.");
+        }
+    }
+
+    private static NamedPipeServerStream ActivationPipe(string name)
+    {
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(true,false);
+        security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User,PipeAccessRights.FullControl,AccessControlType.Allow));
+        return new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,16,16,security);
+    }
+
+    private static int Start(string node, string python, string entry, string root, string library, string pipe, bool smoke, bool activationTest)
     {
         var info = new ProcessStartInfo(node, "\"" + entry + "\"") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
@@ -81,6 +115,15 @@ internal static class Launcher
         };
         info.EnvironmentVariables["CARDFORGE_PYTHON"] = python;
         info.EnvironmentVariables["CARD_STUDIO_LIBRARY"] = library;
+        string legacy=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Card-Studio.legacy.txt");
+        if(File.Exists(legacy))
+        {
+            string previous=File.ReadAllText(legacy).Trim();
+            info.EnvironmentVariables["CARD_STUDIO_LEGACY_ROOT"]=previous;
+            string pack=Path.Combine(previous,"vendor","Full-Magic-Pack");
+            if(Directory.Exists(pack)&&String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARDSTUDIO_MSE_PACK")))
+                info.EnvironmentVariables["CARDSTUDIO_MSE_PACK"]=pack;
+        }
         string helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PortraitUsb.exe");
         if (String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARD_STUDIO_PORTRAIT_HELPER")) && File.Exists(helper))
             info.EnvironmentVariables["CARD_STUDIO_PORTRAIT_HELPER"] = helper;
@@ -113,7 +156,16 @@ internal static class Launcher
                     if (process.HasExited) process.WaitForExit();
                     throw new InvalidOperationException(problem ?? "Card Studio did not start. Verify Node.js 22.13+, Python and all requirements.");
                 }
-                if (!smoke) RunTray(address, process);
+                if (activationTest)
+                {
+                    using(var endpoint=ActivationPipe(pipe))
+                    {
+                        var connected=endpoint.WaitForConnectionAsync();
+                        if(!connected.Wait(20000)||endpoint.ReadByte()!=2)throw new InvalidOperationException("Instance activation test timed out.");
+                        endpoint.WriteByte(1);
+                    }
+                }
+                else if (!smoke) RunTray(address, process, pipe);
                 else
                 {
                     using (var client = new System.Net.WebClient())
@@ -138,11 +190,13 @@ internal static class Launcher
         }
     }
 
-    private static void RunTray(string url, Process process)
+    private static void RunTray(string url, Process process, string pipe)
     {
         using (var menu = new ContextMenuStrip())
         using (var tray = new NotifyIcon { Text = "Card Studio", Icon = SystemIcons.Application, ContextMenuStrip = menu })
         using (var watch = new System.Windows.Forms.Timer { Interval = 1000 })
+        using (var activation = new Control())
+        using (var cancellation = new CancellationTokenSource())
         {
             Action open = () => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             menu.Items.Add("Open Card Studio", null, (sender, args) => open());
@@ -151,8 +205,31 @@ internal static class Launcher
             watch.Tick += (sender, args) => { if (process.HasExited) Application.ExitThread(); };
             tray.Visible = true;
             watch.Start();
+            IntPtr handle=activation.Handle;
+            Thread listener=new Thread(()=>{
+                while(!cancellation.IsCancellationRequested)
+                {
+                    try{
+                        using(var endpoint=ActivationPipe(pipe)){
+                            endpoint.WaitForConnectionAsync(cancellation.Token).GetAwaiter().GetResult();
+                            var buffer=new byte[1];
+                            var read=endpoint.ReadAsync(buffer,0,1,cancellation.Token);
+                            if(!read.Wait(2500)||read.Result!=1)continue;
+                            if(buffer[0]==1)activation.BeginInvoke(open);
+                            if(buffer[0]==1||buffer[0]==2)endpoint.WriteByte(1);
+                        }
+                    }catch(OperationCanceledException){return;}
+                    catch(AggregateException){if(cancellation.IsCancellationRequested)return;}
+                    catch(IOException){if(cancellation.IsCancellationRequested)return;Thread.Sleep(100);}
+                    catch(InvalidOperationException){if(cancellation.IsCancellationRequested)return;}
+                }
+            });
+            listener.IsBackground=true;
+            listener.Start();
             open();
             Application.Run();
+            cancellation.Cancel();
+            listener.Join(3000);
             tray.Visible = false;
         }
     }

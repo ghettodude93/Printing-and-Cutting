@@ -39,6 +39,10 @@ export function createStudio(options = {}) {
   const root = options.root || ROOT;
   const runner={...options.runner,python:options.runner?.python||pythonExecutable(root)};
   const store = options.store || new Store(options.library || process.env.CARD_STUDIO_LIBRARY || path.join(root,'library'),{recover:false});
+  const legacyRoot=options.legacyRoot??process.env.CARD_STUDIO_LEGACY_ROOT;
+  const legacyAssets=legacyRoot&&path.isAbsolute(legacyRoot)?
+    ['art','assets','data','decks','output','vendor'].map(folder=>path.join(legacyRoot,folder)):[];
+  const isAssetPath=filename=>inside(root,filename)||inside(store.directory,filename)||legacyAssets.some(folder=>inside(folder,filename));
   if(options.seed !== false&&process.env.CARD_STUDIO_SEED!=='0')store.seed(root);
   const queue = new JobQueue(store,root,runner);
   const token = randomBytes(32).toString('hex');
@@ -122,7 +126,7 @@ export function createStudio(options = {}) {
   }
   async function printPreview(settings,resolved){
     if(settings.production_mode==='cut'){
-      const plan=planCut(settings,resolved.entries,production.validations());
+      const plan=planCut(settings,resolved.entries,production.validations(),{allowAlternative:true});
       return {...plan,missing:resolved.missing,batches:production.list(resolved.print_scope)};
     }
     const plan=planPrint(settings,printCount(resolved.entries,settings));
@@ -148,11 +152,13 @@ export function createStudio(options = {}) {
     const {missing,title}=resolved;let entries=resolved.entries;
     const cut=settings.production_mode==='cut';
     const plan=cut?planCut(settings,entries,production.validations()):planPrint(settings,printCount(entries,settings));
+    if(cut&&settings.cut_preview_signature&&settings.cut_preview_signature!==plan.signature)
+      throw new HttpError(409,'The layout changed. Review the new preview before preparing sheets.');
     const picked=cut?new Set(plan.selected_pages??plan.pages.map(p=>p.number)):null;
     const proofOnly=cut&&picked.size>0&&plan.pages.filter(p=>picked.has(p.number)).every(p=>p.proof);
     if(!proofOnly&&missing.length&&!settings.skip_missing)throw new HttpError(400,'Generate the missing cards or enable “Skip cards without images”.',missing.map(message=>({line:0,message})));
     if(!proofOnly&&!entries.length)throw new HttpError(400,'No card images are selected to print.');
-    for(const entry of entries)for(const filename of [entry.image_path,entry.back_path].filter(Boolean))if(!inside(root,filename)&&!inside(store.directory,filename))throw new HttpError(400,'A card image is outside the library.');
+    for(const entry of entries)for(const filename of [entry.image_path,entry.back_path].filter(Boolean))if(!isAssetPath(filename))throw new HttpError(400,'A card image is outside the library.');
     if(cut&&!plan.validation){
       if(plan.sheets.filter(s=>picked.has(s.front)||picked.has(s.back)).length>3)
         throw new HttpError(400,'For an unvalidated layout, choose PDF pages for up to three physical trial sheets per export.');
@@ -248,6 +254,9 @@ export function createStudio(options = {}) {
         if(action==='probe'&&parts.length===3&&req.method==='POST'){
           const {device}=await body(req);
           return send(res,200,await production.probe(device));
+        }
+        if(action==='bench'&&parts.length===3&&req.method==='POST'){
+          return send(res,200,production.enableBench(await body(req)));
         }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
@@ -462,7 +471,7 @@ export function createStudio(options = {}) {
         if(action==='export.zip' && req.method==='GET'){
           const originals=deck.cards.filter(c=>c.active_version_id).map(c=>store.get('SELECT * FROM versions WHERE id=?',c.active_version_id));
           const versions=await Promise.all(originals.map(version=>borders.version(version)));
-          for(const version of versions)if(!inside(root,version.image_path) && !inside(store.directory,version.image_path))throw new HttpError(400,'An image is outside the project library.');
+          for(const version of versions)if(!isAssetPath(version.image_path))throw new HttpError(400,'An image is outside the project library.');
           const directory=path.join(store.directory,'exports');fs.mkdirSync(directory,{recursive:true});const exportId=id();
           const input=path.join(directory,exportId+'.json'),output=path.join(directory,exportId+'.zip');
           fs.writeFileSync(input,JSON.stringify({deck,decklist:exportDecklist(deck.cards),versions}));
@@ -528,7 +537,7 @@ export function createStudio(options = {}) {
         const back=JSON.parse(version.faces_json||'[]').find(f=>f.label==='back');
         let filename=field?version[field]:['back-image','back-thumb'].includes(parts[2])?back?.image_path:parts[2]==='back-frame'?back?.frame_path:null;
         if(!filename || !fs.existsSync(filename))throw new HttpError(404,'Artifact not found.');
-        if(!inside(root,filename) && !inside(store.directory,filename))throw new HttpError(403,'Artifact is outside the library.');
+        if(!isAssetPath(filename))throw new HttpError(403,'Artifact is outside the library.');
         const originalName=path.basename(filename);if(['image','frame','back-image','back-frame','thumb','back-thumb'].includes(parts[2]))filename=await borders.image(version,{back:parts[2].startsWith('back-'),frame:parts[2].endsWith('frame'),thumbnail:parts[2].endsWith('thumb')});
         return file(res,filename,url.searchParams.has('download') ? originalName : undefined);
       }

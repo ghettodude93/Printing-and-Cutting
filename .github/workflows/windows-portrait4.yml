@@ -18,9 +18,11 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -61,4 +63,19 @@ jobs:
             output/windows/Card-Studio.exe
             output/windows/PortraitUsb.exe
             output/windows/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Build the complete Windows installer
+        shell: pwsh
+        run: ./deploy/windows/Build-Setup.ps1 -Python (Get-Command python).Source
+      - name: Verify clean installation, upgrade and activation
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem ./output/setup/Card-Studio-Setup-*-x64.exe | Select-Object -First 1
+          ./deploy/windows/Test-Setup.ps1 -Setup $setup.FullName -TestDirectory (Join-Path $env:RUNNER_TEMP 'card-studio-setup-test')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Card-Studio-Phase-3-Windows-Setup-x64
+          path: |
+            output/setup/Card-Studio-Setup-*-x64.exe
+            output/setup/SHA256SUMS.txt
           if-no-files-found: error

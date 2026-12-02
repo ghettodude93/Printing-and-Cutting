@@ -61,6 +61,51 @@ test('explicit layouts preserve target, exact bleed and clearance, produce parti
   assert.equal(dense.validation,null);
 });
 
+test('automatic marks search 6 through 9 on each paper and distinguish the alternative from printable work',()=>{
+  const expectations={Letter:[6,7,8,8],A4:[6,7,7,7]};
+  for(const [paper,counts] of Object.entries(expectations)){
+    for(let requested=6;requested<=9;requested++){
+      const settings={paper,cut_layout:String(requested),cut_registration:'auto',face_mode:'duplex'};
+      const p=planCut(settings,entries(100),[],{allowAlternative:true});
+      assert.equal(p.capacity,counts[requested-6]);
+      assert.equal(p.unavailable,p.capacity!==requested);
+      assert.equal(p.validation,null);
+      assert.equal(p.registration_profile,requested===6?'Standard marks':'Compact marks');
+      assert.ok(p.native_geometry);
+      assert.equal(p.card_width,63);
+      assert.equal(p.card_height,88);
+      if(p.unavailable)assert.throws(()=>planCut(settings,entries(100)),/cannot fit/);
+      else{
+        const trial=planCut({...settings,cut_trial:true},entries(100));
+        assert.deepEqual(trial.selected_pages,[1,2,3,4,5,6]);
+        assert.equal(trial.signature,p.signature);
+      }
+      for(const page of p.pages.slice(0,2)){
+        const bounds=page.cards.map(c=>c.bleed);
+        for(let i=0;i<bounds.length;i++)for(const a of bounds.slice(i+1)){
+          const b=bounds[i];
+          assert.ok(Math.max(a.x-b.x-b.w,b.x-a.x-a.w,a.y-b.y-b.h,b.y-a.y-a.h)>=p.gap-1e-6);
+        }
+      }
+    }
+  }
+  assert.equal(planCut({...compact,cut_layout:'9',cut_registration:'auto'},entries()).capacity,9);
+});
+
+test('Automatic prefers a saved measured layout to a higher-density trial and retains Phase 2 signatures',()=>{
+  const old=planCut({cut_layout:'6'},entries());
+  const options={cut_registration:'auto',cut_layout:'auto'};
+  assert.equal(planCut(options,entries()).capacity,8);
+  const record={paper:'Letter',capacity:6,signature:old.signature};
+  const measured=planCut(options,entries(),[record]);
+  assert.equal(measured.signature,old.signature);
+  assert.equal(measured.maximum_validated,6);
+  assert.equal(measured.maximum_trial,8);
+  const compactPlan=planCut({...options,cut_layout:'8'},entries());
+  assert.equal(planCut(options,entries(),[record,{paper:'Letter',capacity:8,signature:compactPlan.signature,
+    slots:compactPlan.slots}]).signature,compactPlan.signature);
+});
+
 test('custom positions validate geometry and can win Automatic after matching independent evidence',()=>{
   const cut_placements=[{x:44,y:45,rotation:0},{x:120,y:45,rotation:0}];
   const settings={...profile,cut_layout:'custom',cut_capacity:2,cut_placements};
