@@ -1,0 +1,340 @@
+import {createHash} from 'node:crypto';
+import {printCount,printPageRange} from './printing.mjs';
+
+export const SCHEMA = 1;
+export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
+const PAPERS = {Letter:[215.9,279.4],A4:[210,297]};
+const round = value => Math.round(value * 100) / 100;
+const order = (a,b) => a.y-b.y || a.x-b.x || a.rotation-b.rotation;
+const rect = (x,y,w,h) => ({x:round(x),y:round(y),w:round(w),h:round(h)});
+const right = r => round(r.x+r.w);
+const bottom = r => round(r.y+r.h);
+const overlaps = (a,b) => a.x<right(b) && b.x<right(a) && a.y<bottom(b) && b.y<bottom(a);
+const inside = (r,b) => r.x>=b.x && r.y>=b.y && right(r)<=right(b) && bottom(r)<=bottom(b);
+const grow = (r,g) => rect(r.x-g,r.y-g,r.w+2*g,r.h+2*g);
+const choice = (value,choices,label) => {
+  if(!choices.includes(value))throw Error('Choose a supported '+label+'.');
+  return value;
+};
+const number = (value,min,max,label) => {
+  if(typeof value==='string' && value.trim())value=Number(value);
+  if(!Number.isFinite(value)||value<min||value>max)throw Error(`${label} must be between ${min} and ${max}.`);
+  return round(value);
+};
+const text = (value,label) => {
+  if(typeof value!=='string'||value.length>240||/[\u0000-\u001f]/.test(value))throw Error('Enter a valid '+label+'.');
+  return value.trim();
+};
+export const fingerprint = value => createHash('sha256').update(JSON.stringify(value,(_,item)=>
+  item && typeof item==='object' && !Array.isArray(item)
+    ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item)).digest('hex');
+
+function settingsOf(s){
+  const paper=choice(s.paper??'Letter',Object.keys(PAPERS),'Print & Cut paper size');
+  const preset=choice(s.cut_preset??'authentic',['authentic','traditional','custom'],'card preset');
+  const [cw,ch,r]=PRESETS[preset]??PRESETS.authentic;
+  const card_width=preset==='custom'?number(s.cut_width??cw,20,150,'Trim width'):cw;
+  const card_height=preset==='custom'?number(s.cut_height??ch,20,200,'Trim height'):ch;
+  const radius=number(s.cut_radius??r,0,Math.floor(Math.min(card_width,card_height)*50)/100,'Corner radius');
+  const landscape=s.cut_landscape===true, bleed=number(s.cut_bleed??0.5,0,5,'Bleed');
+  const gap=number(s.cut_gap??1,0,30,'Empty gap');
+  const inset=number(s.cut_inset??15.9,10,20,'Trial registration inset');
+  const arm=number(s.cut_arm??20,10,20,'Trial mark arm length');
+  const stroke=number(s.cut_stroke??.5,.5,1,'Trial mark thickness');
+  const margin=number(s.cut_margin??3,3,30,'Printer edge margin');
+  const edge_margins=Object.fromEntries(['left','top','right','bottom'].map(edge=>[
+    edge,number(s['cut_margin_'+edge]??margin,3,30,'Printer '+edge+' margin')]));
+  const orientation=choice(s.cut_orientation??'mixed',['mixed','upright','rotated'],'card orientation');
+  const face_mode=choice(s.face_mode??'fronts',['fronts','backs','separate','duplex'],'face mode');
+  const duplex_edge=choice(s.duplex_edge??'long',['long','short'],'duplex edge');
+  const duplex_x=face_mode==='duplex'?number(s.cut_duplex_x??0,-3,3,'Back X correction'):0;
+  const duplex_y=face_mode==='duplex'?number(s.cut_duplex_y??0,-3,3,'Back Y correction'):0;
+  const quality=choice(s.quality??'full',['full','compact','600','1200'],'print quality');
+  const profile=Object.fromEntries([
+    ['material',s.cut_material??'Koala double-sided glossy inkjet cardstock'],
+    ['sku',s.cut_sku??''],['printer',s.cut_printer??'Epson ET-2900'],
+    ['printer_settings',s.cut_printer_settings??''],['cutter',s.cut_cutter??''],
+    ['firmware',s.cut_firmware??''],['driver',s.cut_driver??''],['mat',s.cut_mat??''],
+    ['tool',s.cut_tool??''],['tool_settings',s.cut_tool_settings??''],['calibration',s.cut_calibration_ref??''],
+  ].map(([key,value])=>[key,text(value,key)]));
+  return {paper,landscape,card_width,card_height,radius,bleed,gap,inset,arm,stroke,edge_margins,orientation,
+    face_mode,duplex_edge,duplex_x,duplex_y,quality,profile};
+}
+
+function sheetGeometry(config){
+  const [mw,mh]=PAPERS[config.paper],{inset:i,landscape,edge_margins:m}=config;
+  const [width,height]=landscape?[mh,mw]:[mw,mh];
+  // Physical mat is portrait. PDF landscape is a clockwise rotation of the mat.
+  const toPage=r=>landscape?rect(mh-bottom(r),r.x,r.h,r.w):r;
+  const toMat=r=>landscape?rect(r.y,mh-right(r),r.h,r.w):r;
+  const printable=rect(m.left,m.top,width-m.left-m.right,height-m.top-m.bottom);
+  const cuttable=toPage(rect(i,i,mw-2*i,mh-2*i));
+  // Sangala Type 2 reference pattern. Local exclusion envelopes are conservative
+  // trial geometry and must be verified independently on each printer and mat.
+  const {arm,stroke}=config,square=5,pad=4;
+  const marks=[
+    rect(i,i,square,square),rect(mw-i-arm,i,arm,stroke),rect(mw-i-stroke,i,stroke,arm),
+    rect(i,mh-i-stroke,arm,stroke),rect(i,mh-i-arm,stroke,arm)
+  ].map(toPage);
+  const exclusions=[rect(i,i,arm,arm),rect(mw-i-arm,i,arm,arm),rect(i,mh-i-arm,arm,arm)]
+    .map(r=>toPage(grow(r,pad)));
+  if(marks.some(mark=>!inside(mark,printable)))throw Error('Registration marks are outside the entered printer margins. Increase the mark inset or measure the actual margins.');
+  return {width,height,printable,cuttable,marks,exclusions,toMat,
+    registration:{id:'type-2-sangala-trial-v1',inset:i,arm,stroke,square,clearance:pad,
+      side:'first',span_x:round(mw-2*i),span_y:round(mh-2*i),mat_width:mw,mat_height:mh,
+      page_to_mat:landscape?[0,-1,1,0,0,mh]:[1,0,0,1,0,0]}};
+}
+
+function backOf(r,c,g){
+  const flipX=(g.height>=g.width)===(c.duplex_edge==='long');
+  return rect((flipX?g.width-right(r):r.x)+c.duplex_x,(flipX?r.y:g.height-bottom(r))+c.duplex_y,r.w,r.h);
+}
+
+function validSlot(bleed,c,g){
+  const trim=grow(bleed,-c.bleed);
+  return inside(bleed,g.printable)&&inside(trim,g.cuttable)
+    && !g.exclusions.some(zone=>overlaps(bleed,zone))
+    && (c.face_mode!=='duplex'||inside(backOf(bleed,c,g),g.printable));
+}
+
+function placementLayout(items,c,g){
+  if(!Array.isArray(items)||!items.length||items.length>60)throw Error('Use 1–60 custom placements.');
+  const placed=[];
+  for(const item of items){
+    if(!item||typeof item!=='object')throw Error('Enter an X, Y and rotation for every custom placement.');
+    const rotation=choice(item.rotation,c.orientation==='mixed'?[0,90]:c.orientation==='upright'?[0]:[90],'custom rotation');
+    const [w,h]=rotation===90?[c.card_height,c.card_width]:[c.card_width,c.card_height];
+    const x=number(item.x,0,g.width,'Custom trim X'),y=number(item.y,0,g.height,'Custom trim Y');
+    const bleed={...grow(rect(x,y,w,h),c.bleed),rotation};
+    if(!validSlot(bleed,c,g))throw Error(`Custom placement ${placed.length+1} conflicts with a margin, registration exclusion or mat boundary.`);
+    if(placed.some(previous=>round(Math.max(bleed.x-right(previous),previous.x-right(bleed),
+      bleed.y-bottom(previous),previous.y-bottom(bleed)))<c.gap))throw Error('Custom placements overlap or violate the empty gap.');
+    placed.push(bleed);
+  }
+  return {slots:placed.sort(order),score:round(clearance(placed,g,c))};
+}
+
+function clearance(slots,g,c){
+  return Math.min(...slots.map(r=>Math.min(
+    r.x-g.printable.x,r.y-g.printable.y,right(g.printable)-right(r),bottom(g.printable)-bottom(r),
+    ...g.exclusions.map(z=>Math.hypot(Math.max(z.x-right(r),r.x-right(z),0),Math.max(z.y-bottom(r),r.y-bottom(z),0))),
+    ...(c.face_mode==='duplex'?[backOf(r,c,g).x-g.printable.x,backOf(r,c,g).y-g.printable.y,
+      right(g.printable)-right(backOf(r,c,g)),bottom(g.printable)-bottom(backOf(r,c,g))]:[]))));
+}
+
+// Bounded shelf enumeration on both axes. Anchors include the centre, physical
+// limits, and exclusion edges so a blocked slot need not discard an entire row.
+function candidates(c,g){
+  const bounds=rect(Math.max(g.printable.x,g.cuttable.x-c.bleed),Math.max(g.printable.y,g.cuttable.y-c.bleed),
+    Math.min(right(g.printable),right(g.cuttable)+c.bleed)-Math.max(g.printable.x,g.cuttable.x-c.bleed),
+    Math.min(bottom(g.printable),bottom(g.cuttable)+c.bleed)-Math.max(g.printable.y,g.cuttable.y-c.bleed));
+  const rotations=c.orientation==='mixed'?[0,90]:c.orientation==='upright'?[0]:[90];
+  const best=new Map();
+  const scores=new Map();
+  function scoreFor(r){
+    const key=`${r.x},${r.y},${r.w},${r.h}`;
+    if(!scores.has(key))scores.set(key,round(clearance([r],g,c)));
+    return scores.get(key);
+  }
+  function remember(slots){
+    const ranked=slots.map(r=>({r,score:scoreFor(r)})).sort((a,b)=>b.score-a.score||order(a.r,b.r)).slice(0,60);
+    for(let n=1;n<=ranked.length;n++){
+      const {score}=ranked[n-1];
+      if(!best.has(n)||score>best.get(n).score)best.set(n,{slots:ranked.slice(0,n).map(item=>item.r).sort(order),score});
+    }
+  }
+  for(const transpose of [false,true]){
+    const box=transpose?rect(bounds.y,bounds.x,bounds.h,bounds.w):bounds;
+    const zones=transpose?g.exclusions.map(z=>rect(z.y,z.x,z.h,z.w)):g.exclusions;
+    const sizes=rotations.map(rotation=>{
+      const swapped=(rotation===90)!==transpose;
+      return {rotation,w:round((swapped?c.card_height:c.card_width)+2*c.bleed),
+        h:round((swapped?c.card_width:c.card_height)+2*c.bleed)};
+    });
+    // Total thickness depends on counts, while ordering affects which rows
+    // encounter corner exclusions. Try the two grouped orders and alternating rows.
+    const maxRows=Math.floor((box.h+c.gap)/(Math.min(...sizes.map(s=>s.h))+c.gap));
+    const sequences=[];
+    for(let count=1;count<=maxRows;count++){
+      for(let split=0;split<=(sizes.length===1?0:count);split++){
+        const rows=Array.from({length:count},(_,i)=>sizes[i<split?1:0]);
+        sequences.push(rows);
+        if(split&&split<count){
+          sequences.push([...rows].reverse(),Array.from({length:count},(_,j)=>sizes[
+            Math.floor((j+1)*split/count)-Math.floor(j*split/count)]));
+        }
+      }
+    }
+    for(const rows of sequences){
+      const span=round(rows.reduce((n,s)=>n+s.h,0)+(rows.length-1)*c.gap);
+      if(span>box.h)continue;
+      const yStarts=new Set([box.y,round(box.y+(box.h-span)/2),round(bottom(box)-span)]);
+      let offset=0;
+      for(const row of rows){
+        for(const z of zones){
+          yStarts.add(round(bottom(z)-offset));
+          yStarts.add(round(z.y-offset-row.h));
+        }
+        offset+=row.h+c.gap;
+      }
+      for(const start of yStarts){
+        if(start<box.y||round(start+span)>bottom(box))continue;
+        const placed=[];
+        let y=start;
+        for(const {rotation,w,h} of rows){
+          const columns=Math.floor(round(box.w+c.gap)/round(w+c.gap)+1e-9);
+          const rowSpan=round(columns*w+(columns-1)*c.gap);
+          const starts=new Set([box.x,round(box.x+(box.w-rowSpan)/2),round(right(box)-rowSpan)]);
+          for(const z of zones){
+            starts.add(right(z));
+            starts.add(round(z.x-w));
+          }
+          let chosen=[],score=-Infinity;
+          for(const x of starts){
+            const slots=[];
+            for(let index=-columns;index<=columns;index++){
+              const trial=rect(x+index*(w+c.gap),y,w,h);
+              if(!inside(trial,box))continue;
+              const r=transpose?rect(trial.y,trial.x,trial.h,trial.w):trial;
+              if(validSlot(r,c,g))slots.push({...r,rotation});
+            }
+            if(!slots.length)continue;
+            const s=Math.min(...slots.map(scoreFor));
+            if(slots.length>chosen.length||slots.length===chosen.length&&s>score){chosen=slots;score=s;}
+          }
+          placed.push(...chosen);
+          y=round(y+h+c.gap);
+        }
+        if(placed.length)remember(placed);
+      }
+    }
+  }
+  return best;
+}
+
+export function roundedPath(r,radius){
+  const {x,y}=r,X=right(r),Y=bottom(r),a=radius;
+  if(!a)return [['M',x,y],['L',X,y],['L',X,Y],['L',x,Y],['Z']];
+  // Circular SVG arcs. No device quantization or knife compensation occurs here.
+  return [['M',round(x+a),y],['L',round(X-a),y],['A',a,a,0,0,1,X,round(y+a)],
+    ['L',X,round(Y-a)],['A',a,a,0,0,1,round(X-a),Y],['L',round(x+a),Y],
+    ['A',a,a,0,0,1,x,round(Y-a)],['L',x,round(y+a)],['A',a,a,0,0,1,round(x+a),y],['Z']];
+}
+
+export function cutPolyline(r,radius){
+  if(!radius)return [[r.x,r.y],[right(r),r.y],[right(r),bottom(r)],[r.x,bottom(r)],[r.x,r.y]];
+  // Chord sagitta <= .01 mm before rounding. Physical device quantization
+  // and blade compensation belong to the verified transport.
+  const segments=Math.max(1,Math.ceil(Math.PI/2/(2*Math.acos(Math.max(0,1-.01/radius)))));
+  const centers=[[right(r)-radius,r.y+radius],[right(r)-radius,bottom(r)-radius],
+    [r.x+radius,bottom(r)-radius],[r.x+radius,r.y+radius]];
+  const points=centers.flatMap(([x,y],corner)=>Array.from({length:segments+1},(_,i)=>{
+    const angle=(corner-1+i/segments)*Math.PI/2;
+    return [round(x+radius*Math.cos(angle)),round(y+radius*Math.sin(angle))];
+  }));
+  return [...points,points[0]].filter((point,i,array)=>!i||point[0]!==array[i-1][0]||point[1]!==array[i-1][1]);
+}
+
+export function simulationJob(plan,number){
+  const sheet=plan.sheets.find(s=>s.number===number);
+  if(plan.schema!==SCHEMA||!sheet?.mat_trims?.length)throw Error('The stored sheet cannot be used for this simulation.');
+  const registration=plan.settings.registration;
+  return {schema:SCHEMA,registration,sheet:number,paths:sheet.mat_trims.map(trim=>cutPolyline(trim,plan.radius))};
+}
+
+export function planCut(input,entries,records=[]){
+  const c=settingsOf(input),g=sheetGeometry(c);
+  const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
+  const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
+  const count=printCount(entries,c),limit=c.face_mode==='separate'?2000:1000;
+  if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
+  const layouts=candidates(c,g);
+  const target=selection==='custom'?number(input.cut_capacity??6,1,60,'Custom capacity'):Number(selection);
+  if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
+  const presetFor=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots});
+  const verified=(capacity,layout)=>records.find(r=>r.signature===presetFor(capacity,layout));
+  if(selection==='custom'&&input.cut_placements!==undefined){
+    const layout=placementLayout(input.cut_placements,c,g);
+    if(layout.slots.length!==target)throw Error('The number of custom placements must match the requested capacity.');
+    layouts.set(target,layout);
+  }
+  if(selection==='auto'){
+    for(const record of records){
+      if(!record.custom_placements||record.paper!==c.paper)continue;
+      try{
+        const layout=placementLayout(record.custom_placements,c,g),n=layout.slots.length,current=layouts.get(n);
+        if(presetFor(n,layout)===record.signature&&(!current||!verified(n,current)||layout.score>current.score))layouts.set(n,layout);
+      }catch{/* Saved geometry may be incompatible with current dimensions. */}
+    }
+  }
+  const possible=[...layouts.keys()].sort((a,b)=>b-a);
+  const bestValidated=selection==='auto'?possible.find(n=>verified(n,layouts.get(n))):null;
+  const capacity=selection==='auto'?(bestValidated??possible.find(n=>n<=6)):target;
+  const layout=layouts.get(capacity);
+  if(!layout)throw Error(`The requested layout cannot fit with these dimensions, orientations, margins and registration exclusions. This search found layouts for ${possible.length?possible.join(', '):'no'} cards per sheet.`);
+  const signature=presetFor(capacity,layout),validation=verified(capacity,layout)??null;
+  const stale=!validation&&records.some(r=>r.paper===c.paper&&r.capacity===capacity);
+  const settings={...c,registration:g.registration};
+  const positions=layout.slots.map(b=>{
+    const trim=grow(b,-c.bleed);
+    return {front:{bleed:rect(b.x,b.y,b.w,b.h),rotation:b.rotation,trim},
+      back:c.face_mode==='duplex'?{bleed:backOf(b,c,g),rotation:(360-b.rotation)%360,trim:backOf(trim,c,g)}:null,
+      path:roundedPath(trim,c.radius),mat_trim:g.toMat(trim)};
+  });
+  const copies=[];
+  entries.forEach((entry,index)=>{
+    if(!Number.isInteger(entry.quantity)||entry.quantity<1)throw Error('Invalid copy count.');
+    for(let copy=1;copy<=entry.quantity;copy++){
+      copies.push({index,copy,face:c.face_mode==='backs'?'back':'front'});
+      if(c.face_mode==='separate'&&entry.back_path)copies.push({index,copy,face:'back'});
+    }
+  });
+  const pages=[],sheets=[];
+  const placements=(items,side)=>items.map((copy,i)=>{
+    const entry=entries[copy.index];
+    const back=side==='back'||c.face_mode==='separate'&&copy.face==='back';
+    return {...positions[i][side],entry:copy.index,copy:copy.copy,face:back?'back':copy.face,
+      available:!back||!!entry.back_path,name:entry.name,card_id:entry.card_id??null,
+      version_id:entry.version_id??(entry.preview?null:entry.id),item_id:entry.preview?entry.id:null};
+  });
+  for(let start=0;start<copies.length;start+=capacity){
+    const items=copies.slice(start,start+capacity),number=sheets.length+1;
+    const front=pages.length+1;
+    pages.push({number:front,sheet:number,side:'first',cards:placements(items,'front'),marks:g.marks});
+    if(c.face_mode==='duplex')pages.push({number:front+1,sheet:number,side:'reverse',cards:placements(items,'back'),marks:[]});
+    const occupied=positions.slice(0,items.length);
+    sheets.push({number,front,back:c.face_mode==='duplex'?front+1:null,
+      paths:occupied.map(p=>p.path),mat_trims:occupied.map(p=>p.mat_trim)});
+  }
+  if(input.cut_calibration===true){
+    const box=rect((g.width-100)/2,(g.height-100)/2,100,100);
+    pages.push({number:pages.length+1,side:'scale',cards:[],marks:[],proof:{box}});
+  }
+  if(input.cut_duplex_proof===true){
+    if(c.face_mode!=='duplex')throw Error('Choose paired duplex pages before adding an alignment proof.');
+    const {x,y,w,h}=g.printable;
+    const targets=[[.2,.2],[.8,.2],[.5,.5],[.2,.8],[.8,.8]].map(([u,v])=>rect(x+w*u-4,y+h*v-4,8,8));
+    for(const reverse of [false,true]){
+      const crosses=reverse?targets.map(r=>backOf(r,c,g)):targets;
+      if(crosses.some(r=>!inside(r,g.printable)))throw Error('Duplex proof targets exceed the entered printable area.');
+      pages.push({number:pages.length+1,side:reverse?'alignment-reverse':'alignment-first',cards:[],marks:[],proof:{crosses}});
+    }
+  }
+  const selected_pages=printPageRange(input.page_range,pages.length);
+  const custom_placements=selection==='custom'&&input.cut_placements!==undefined?
+    positions.map(({front})=>({x:front.trim.x,y:front.trim.y,rotation:front.rotation})):null;
+  return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation,stale,capacity,custom_placements,
+    width:g.width,height:g.height,printable:g.printable,cuttable:g.cuttable,exclusions:g.exclusions,
+    ...c,packaging,count,selected_pages,output_pages:selected_pages?.length??pages.length,total_pages:pages.length,
+    pages,sheets,available_capacities:possible,occupied_percent:round(100*capacity*c.card_width*c.card_height/(g.width*g.height))};
+}
+
+export function trialEvidence(value){
+  const trials=number(value.trials,3,100,'Consecutive successful sheets');
+  if(!Number.isInteger(trials))throw Error('Enter a whole number of successful sheets.');
+  const trim=number(value.trim_error,0,.25,'Largest absolute trim error in mm');
+  const alignment=number(value.alignment_error,0,.25,'Largest alignment error in mm');
+  const notes=text(value.notes??'','measurement notes');
+  if(value.physical!==true||value.without_tape!==true||!notes)throw Error('Confirm real, consecutive tests without tape and enter measurement notes.');
+  return {kind:'operator-attested',trials,trim_error:trim,alignment_error:alignment,without_tape:true,notes};
+}
