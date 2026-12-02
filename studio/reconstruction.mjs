@@ -1,7 +1,8 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {id} from './store.mjs';import {printingFaces,reconstructable} from './official-printings.mjs';
 const run=promisify(execFile);
 export class Reconstruction {
- constructor(store,official,root,{notify=()=>{},python='python3'}={}){Object.assign(this,{store,official,root,notify,python});}
+ constructor(store,official,root,{notify=()=>{},python=pythonExecutable(root)}={}){Object.assign(this,{store,official,root,notify,python});}
  async create(cardId,{printing_id,art_images=[]}={}){
   if(!Array.isArray(art_images)||art_images.length>2)throw Error('Supply up to two artwork references.');
   if(this.official.locks.has(cardId))throw Error('Artwork for this card is already being saved.');this.official.locks.add(cardId);let directory;

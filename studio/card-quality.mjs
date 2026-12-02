@@ -1,7 +1,8 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {id,now} from './store.mjs';
 const run=promisify(execFile);
 export class CardQuality {
- constructor(store,root,{notify=()=>{},python='python3',workers=2,autoStart=true}={}){
+ constructor(store,root,{notify=()=>{},python=pythonExecutable(root),workers=2,autoStart=true}={}){
   Object.assign(this,{store,root,notify,python,workers});this.active=new Set();this.closed=false;
   store.db.exec(`CREATE TABLE IF NOT EXISTS quality_jobs(id TEXT PRIMARY KEY,card_id TEXT NOT NULL,art_set_id TEXT NOT NULL,source_version_id TEXT NOT NULL,version_id TEXT NOT NULL,status TEXT NOT NULL,directory TEXT NOT NULL,error TEXT,created_at TEXT NOT NULL,finished_at TEXT);CREATE INDEX IF NOT EXISTS quality_jobs_status ON quality_jobs(status,created_at)`);
   if(!store.all('PRAGMA table_info(quality_jobs)').some(c=>c.name==='owner_pid'))store.db.exec('ALTER TABLE quality_jobs ADD COLUMN owner_pid INTEGER');

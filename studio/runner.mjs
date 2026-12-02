@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -34,7 +35,7 @@ export function verifySuppliedArt(request,card,manifestPath){
 export class JobQueue {
   constructor(store, root, options = {}) {
     this.store = store; this.root = root; this.binary = options.binary || process.env.CODEX_BIN || 'codex';
-    this.python = options.python || process.env.CARDFORGE_PYTHON || 'python3';
+    this.python = options.python || pythonExecutable(root);
     this.imageProviderStatus=options.imageProviderStatus||imageProviderStatus;
     this.grokBinary=options.grokBinary||grokBinary();
     this.activeJobs=new Map();this.closed = false; this.listeners = new Set(); this.timeoutMs = options.timeoutMs || 60*60*1000;

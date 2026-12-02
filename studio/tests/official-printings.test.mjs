@@ -1,3 +1,4 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ const A='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
 const card={id:A,oracle_id:O,name:'Sol Ring',set:'test',set_name:'Test set',collector_number:'1',type_line:'Artifact',oracle_text:'{T}: Add {C}{C}.',artist:'An artist',scryfall_uri:'https://scryfall.com/card/test/1',image_uris:{normal:'https://cards.scryfall.io/normal/front/test.jpg',png:'https://cards.scryfall.io/png/front/test.png'}};
 function setup(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'official-printings-')),store=new Store(dir);const deck=store.createDeck({name:'Originals'},[{name:'Sol Ring',quantity:1,section:'main'}]);const target=store.deck(deck.id).cards[0];store.run('UPDATE cards SET metadata=? WHERE id=?',JSON.stringify({name:'Sol Ring',oracle_id:O}),target.id);t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});return {dir,store,deck,target};}
 const json=data=>new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
-function png(){return execFileSync('python3',['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGBA',(745,1040),(50,100,50,255)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);}
+function png(){return execFileSync(testPython(),['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGBA',(745,1040),(50,100,50,255)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);}
 test('official scan selection preserves history, native pixels and source mode on rollback; custom switch restores custom',async t=>{
  const {dir,store,target,deck}=setup(t),bytes=png(),calls=[];
  const service=new OfficialPrintings(store,{gap:0,fetcher:async url=>{calls.push(url);if(url.includes('scryfall.io'))return new Response(bytes,{headers:{'Content-Type':'image/png'}});return json({data:[card],total_cards:1,has_more:false});}});

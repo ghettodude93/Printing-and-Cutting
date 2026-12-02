@@ -5,7 +5,7 @@ from PIL import Image,ImageOps
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from cardforge.color import to_srgb,SRGB_PROFILE
-r=json.loads(Path(sys.argv[1]).read_text());result=[]
+r=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'));result=[]
 for i,file in enumerate(r['files']):
     source=Path(file)
     with Image.open(source) as raw:

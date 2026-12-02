@@ -1,3 +1,4 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -166,7 +167,7 @@ test('production mutations require a same-origin loopback browser and reject for
 });
 
 test('HTTP uses the same saved print artifact for production reprints and keeps standard exports independent',async t=>{
-  const python=process.env.CARDFORGE_PYTHON||'python3';
+  const python=testPython();
   const directory=temporary(t),image=path.join(directory,'front.png');
   execFileSync(python,['-c','from PIL import Image; import sys; Image.new("RGB", (100,140), "blue").save(sys.argv[1])',image]);
   const app=createStudio({library:directory,seed:false,runner:{python},accessEnvironment:{},status:{available:false}});
