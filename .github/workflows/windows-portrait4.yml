@@ -1,0 +1,61 @@
+name: Windows Card Studio launcher
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-portrait4.yml'
+      - 'deploy/windows/**'
+      - 'studio/**'
+      - 'requirements.txt'
+      - 'cardforge/**'
+      - 'tests/test_print_export.py'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Check Print & Cut, selection and existing PDF output
+        shell: pwsh
+        run: |
+          $env:CARDFORGE_PYTHON = (Get-Command python).Source
+          node --test --test-isolation=none studio/tests/print-cut.test.mjs studio/tests/print-selection.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_print_export.py -v
+      - name: Build and smoke test the launcher
+        shell: pwsh
+        run: |
+          ./deploy/windows/Build-Launcher.ps1
+          $env:CARD_STUDIO_NODE = (Get-Command node).Source
+          $env:CARDFORGE_PYTHON = (Get-Command python).Source
+          $env:CARD_STUDIO_ROOT = $PWD.Path
+          $env:CARD_STUDIO_LIBRARY = Join-Path $env:RUNNER_TEMP 'card-studio-smoke-library'
+          $env:CARD_STUDIO_SEED = '0'
+          $env:CARD_STUDIO_SMOKE_LOG = Join-Path $env:RUNNER_TEMP 'card-studio-smoke.txt'
+          $env:PORT = '0'
+          $process = Start-Process -FilePath ./output/windows/Card-Studio.exe -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path $env:CARD_STUDIO_SMOKE_LOG) { Get-Content $env:CARD_STUDIO_SMOKE_LOG }
+            exit $process.ExitCode
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Card-Studio-Windows-x64-launcher
+          path: |
+            output/windows/Card-Studio.exe
+            output/windows/SHA256SUMS.txt
+          if-no-files-found: error
