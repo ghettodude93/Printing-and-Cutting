@@ -33,12 +33,16 @@ internal static class Launcher
         try
         {
             string root = Environment.GetEnvironmentVariable("CARD_STUDIO_ROOT");
+            string deployedRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Card-Studio.root.txt");
+            if (String.IsNullOrWhiteSpace(root) && File.Exists(deployedRoot)) root = File.ReadAllText(deployedRoot).Trim();
             if (String.IsNullOrWhiteSpace(root)) root = AppDomain.CurrentDomain.BaseDirectory;
             root = Path.GetFullPath(root);
             string entry = Path.Combine(root, "studio", "windows-start.mjs");
             if (!File.Exists(entry)) throw new FileNotFoundException(
                 "Place Card-Studio.exe in the updated Card Studio checkout or set CARD_STUDIO_ROOT to that directory.");
-            string node = Runtime("CARD_STUDIO_NODE", Path.Combine(root, "runtime", "node.exe"), "node.exe");
+            string adjacentNode = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "node.exe");
+            string node = Runtime("CARD_STUDIO_NODE", File.Exists(adjacentNode) ? adjacentNode :
+                Path.Combine(root, "runtime", "node.exe"), "node.exe");
             string python = Runtime("CARDFORGE_PYTHON", Path.Combine(root, ".venv", "Scripts", "python.exe"), "python.exe");
             string library = Environment.GetEnvironmentVariable("CARD_STUDIO_LIBRARY");
             if (String.IsNullOrWhiteSpace(library)) library = Path.Combine(root, "library");
@@ -77,6 +81,9 @@ internal static class Launcher
         };
         info.EnvironmentVariables["CARDFORGE_PYTHON"] = python;
         info.EnvironmentVariables["CARD_STUDIO_LIBRARY"] = library;
+        string helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PortraitUsb.exe");
+        if (String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARD_STUDIO_PORTRAIT_HELPER")) && File.Exists(helper))
+            info.EnvironmentVariables["CARD_STUDIO_PORTRAIT_HELPER"] = helper;
         using (var process = new Process { StartInfo = info })
         using (var ready = new ManualResetEventSlim())
         {

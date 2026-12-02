@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createStudio} from './server.mjs';
+import {pythonExecutable} from './python-runtime.mjs';
 
 let app,stopping=false;
 async function stop(){
@@ -10,10 +11,10 @@ async function stop(){
 }
 
 try{
-  if(!process.env.CARDFORGE_PYTHON)throw Error('Set CARDFORGE_PYTHON to your local Python executable.');
-  execFileSync(process.env.CARDFORGE_PYTHON,['-c','import PIL, reportlab, numpy'],
+  const python=pythonExecutable();
+  execFileSync(python,['-c','import PIL, reportlab, numpy'],
     {stdio:'pipe',timeout:12000,windowsHide:true});
-  app=createStudio();
+  app=createStudio({runner:{python}});
   const address=await app.listen();
   console.log('CARD_STUDIO_URL='+address);
   process.stdin.resume();

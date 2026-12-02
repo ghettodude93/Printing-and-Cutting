@@ -1,5 +1,7 @@
 # Print & Cut engineering review
 
+This is the Phase 1 baseline and evidence. See [Phase 2 native hardware engineering and acceptance](print-cut-phase2-review.md) for the USB transport and current test results.
+
 ## Architecture and research
 
 The Windows branch starts at `54c7dd3aa6dc4b11ec4a55af1e9c09eec98b3d31`. The fork has a Node.js HTTP application with built-in SQLite, a browser UI, and Python/Pillow/ReportLab for rendering and printing. No previous executable or installer source was found in the revision. The closest shared integration points are the Print & Export form, deck/tray entry resolution, and the PDF renderer. The generation and artwork selection workflows continue to supply these entry points. The standard planner retains its grid, settings and saved-export cache.

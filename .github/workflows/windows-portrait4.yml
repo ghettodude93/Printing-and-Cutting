@@ -33,13 +33,15 @@ jobs:
         shell: pwsh
         run: |
           $env:CARDFORGE_PYTHON = (Get-Command python).Source
-          node --test --test-isolation=none studio/tests/print-cut.test.mjs studio/tests/print-selection.test.mjs
+          node --test --test-isolation=none studio/tests/print-cut.test.mjs studio/tests/print-selection.test.mjs studio/tests/print-studio.test.mjs studio/tests/portrait4.test.mjs studio/tests/interface.test.mjs studio/tests/live-updates.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_print_export.py -v
       - name: Build and smoke test the launcher
         shell: pwsh
         run: |
           ./deploy/windows/Build-Launcher.ps1
+          & ./output/windows/PortraitUsb.exe list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CARD_STUDIO_NODE = (Get-Command node).Source
           $env:CARDFORGE_PYTHON = (Get-Command python).Source
           $env:CARD_STUDIO_ROOT = $PWD.Path
@@ -57,5 +59,6 @@ jobs:
           name: Card-Studio-Windows-x64-launcher
           path: |
             output/windows/Card-Studio.exe
+            output/windows/PortraitUsb.exe
             output/windows/SHA256SUMS.txt
           if-no-files-found: error
