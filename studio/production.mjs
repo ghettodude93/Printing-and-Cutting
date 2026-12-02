@@ -96,12 +96,12 @@ export class Production{
     return record;
   }
 
-  register(id,label,scope,plan,digest){
+  register(id,label,scope,plan,digest,archivePages=null){
     const pages=plan.selected_pages??plan.pages.map(p=>p.number);
     const position=new Map(pages.map((n,i)=>[n,i+1]));
     this.store.transaction(()=>{
       this.store.run('INSERT INTO cut_batches VALUES(?,?,?,?,?,?,?,?)',
-        id,label,at(),JSON.stringify(scope),fingerprint(plan),digest,plan.capacity,
+        id,label,at(),JSON.stringify(scope),fingerprint({plan,archivePages}),digest,plan.capacity,
         plan.validation?JSON.stringify(plan.validation):null);
       for(const {number,front,back} of plan.sheets){
         const first=position.get(front)??null, reverse=position.get(back)??null;
@@ -146,7 +146,9 @@ export class Production{
     if(this.locked)throw Error('Wait for the cutter simulation to finish.');
     const transitions={printed:{from:['export-ready','reprinted'],to:'printed-confirmed'},
       loaded:{from:['printed-confirmed'],to:'ready-to-cut'},skip:{from:['export-ready','printed-confirmed','ready-to-cut','reprinted'],to:'skipped'},
-      reprint:{from:['printed-confirmed','ready-to-cut','skipped','export-ready'],to:'reprinted'}};
+      inspected:{from:['ready-to-cut'],to:'completed-operator'},
+      uncertain:{from:['ready-to-cut'],to:'inspection-required'},
+      reprint:{from:['printed-confirmed','ready-to-cut','skipped','export-ready','inspection-required'],to:'reprinted'}};
     if(confirm!==true||typeof action!=='string'||!Object.hasOwn(transitions,action))throw Error('Confirm the requested sheet action.');
     this.store.transaction(()=>{
       const {state}=this.sheet(id,n);

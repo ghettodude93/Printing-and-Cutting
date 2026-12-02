@@ -205,5 +205,6 @@ test('HTTP uses the same saved print artifact for production reprints and keeps 
     const edit=path.join(directory,'exports',batch.batch_id+'.zip');
     fs.appendFileSync(edit,Buffer.from('test corruption'));
     assert.equal((await post('/api/production/sheet/'+batch.batch_id+'/1',{action:'reprint',confirm:true})).status,409);
+    assert.equal((await get(batch.pages[0].view_url)).status,409);
   }finally{await app.close();}
 });

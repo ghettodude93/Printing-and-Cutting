@@ -4,6 +4,7 @@ import {printCount,printPageRange} from './printing.mjs';
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
 const PAPERS = {Letter:[215.9,279.4],A4:[210,297]};
+const MAX_SLOTS = Math.floor(Math.max(...Object.values(PAPERS).map(([w,h])=>w*h))/(20*20));
 const round = value => Math.round(value * 100) / 100;
 const order = (a,b) => a.y-b.y || a.x-b.x || a.rotation-b.rotation;
 const rect = (x,y,w,h) => ({x:round(x),y:round(y),w:round(w),h:round(h)});
@@ -98,7 +99,7 @@ function validSlot(bleed,c,g){
 }
 
 function placementLayout(items,c,g){
-  if(!Array.isArray(items)||!items.length||items.length>60)throw Error('Use 1–60 custom placements.');
+  if(!Array.isArray(items)||!items.length||items.length>MAX_SLOTS)throw Error(`Use 1–${MAX_SLOTS} custom placements.`);
   const placed=[];
   for(const item of items){
     if(!item||typeof item!=='object')throw Error('Enter an X, Y and rotation for every custom placement.');
@@ -137,7 +138,7 @@ function candidates(c,g){
     return scores.get(key);
   }
   function remember(slots){
-    const ranked=slots.map(r=>({r,score:scoreFor(r)})).sort((a,b)=>b.score-a.score||order(a.r,b.r)).slice(0,60);
+    const ranked=slots.map(r=>({r,score:scoreFor(r)})).sort((a,b)=>b.score-a.score||order(a.r,b.r));
     for(let n=1;n<=ranked.length;n++){
       const {score}=ranked[n-1];
       if(!best.has(n)||score>best.get(n).score)best.set(n,{slots:ranked.slice(0,n).map(item=>item.r).sort(order),score});
@@ -249,7 +250,7 @@ export function planCut(input,entries,records=[]){
   const count=printCount(entries,c),limit=c.face_mode==='separate'?2000:1000;
   if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
   const layouts=candidates(c,g);
-  const target=selection==='custom'?number(input.cut_capacity??6,1,60,'Custom capacity'):Number(selection);
+  const target=selection==='custom'?number(input.cut_capacity??6,1,MAX_SLOTS,'Custom capacity'):Number(selection);
   if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
   const presetFor=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots});
   const verified=(capacity,layout)=>records.find(r=>r.signature===presetFor(capacity,layout));

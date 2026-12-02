@@ -1,4 +1,4 @@
-const labels=['export-ready','partial-export','printed-confirmed','ready-to-cut','reprinted','skipped'];
+const labels=['export-ready','partial-export','printed-confirmed','ready-to-cut','reprinted','skipped','completed-operator','inspection-required'];
 const formState=new WeakMap();
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const select=(name,label,values)=>`<label>${label}<select name="${name}">${values.map(([value,title])=>
@@ -24,7 +24,7 @@ export function cutOptions(){
       ${select('cut_layout','Cards per sheet',[
         ['auto','Automatic — Maximum validated capacity'],['6','6 cards per sheet'],['7','7 cards per sheet'],
         ['8','8 cards per sheet'],['9','9 cards per sheet'],['custom','Custom Layout']])}
-      ${numeric('cut_capacity','Custom capacity',6,1,60,1)}
+      ${numeric('cut_capacity','Custom capacity',6,1,155,1)}
       ${select('cut_preset','Card size',[
         ['authentic','Magic — Authentic-size candidate'],['traditional','Magic — Traditional / existing Card Studio size'],['custom','Custom dimensions']])}
       ${numeric('cut_width','Custom trim width · mm',63,20,150)}
@@ -251,13 +251,16 @@ export async function openCutBatch(form,api,id){
       };
       const button=(action,title)=>`<button type="button" class="button" data-action="cut-sheet"
         data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}">${title}</button>`;
-      return `<li><strong>Sheet ${s.number}</strong> · ${labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state'}
+      const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
+        labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
+      return `<li><strong>Sheet ${s.number}</strong> · ${status}
         ${page(s.front,s.front_output,'First side')}${page(s.back,s.back_output,'Reverse side')}
         ${s.front_output?` <a href="/api/production/paths/${escape(id)}/${s.number}">Diagnostic cut paths</a>`:''}
         <div>${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
         ${s.state==='printed-confirmed'?button('loaded','Confirm loaded and oriented'):''}
         ${s.state==='ready-to-cut'&&!s.sim_status?.startsWith('simulated cut complete')?button('simulate','Simulate Scan &amp; Cut'):''}
-        ${['export-ready','printed-confirmed','ready-to-cut','skipped'].includes(s.state)?button('reprint','Reprint original PDF'):''}
+        ${s.state==='ready-to-cut'?button('inspected','Record a completed physical cut')+button('uncertain','Mark physical result uncertain'):''}
+        ${['export-ready','printed-confirmed','ready-to-cut','skipped','inspection-required'].includes(s.state)?button('reprint','Reprint original PDF'):''}
         ${['export-ready','printed-confirmed','ready-to-cut','reprinted'].includes(s.state)?button('skip','Skip sheet'):''}
         ${s.sim_status?`<span role="status">${escape(s.sim_status)}</span>`:''}</div></li>`;
     }).join('')}</ol>`;
@@ -290,6 +293,7 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
     case 'cut-sheet':{
       const {batch,sheet,transition:action}=button.dataset;
       if(action==='reprint'&&!window.confirm('Confirm the previous physical sheet is removed from this batch. Then print the original page links for this sheet.'))return;
+      if(action==='inspected'&&!window.confirm('Confirm you physically inspected this sheet and completed its cut in the cutter workflow.'))return;
       await api(`/api/production/${action==='simulate'?'simulate':'sheet'}/${batch}/${sheet}`,
         {method:'POST',body:{action,confirm:true}});
       await openCutBatch(form,api,batch);break;

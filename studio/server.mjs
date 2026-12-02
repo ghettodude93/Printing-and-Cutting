@@ -59,6 +59,7 @@ export function createStudio(options = {}) {
   const printing=new PrintStudio(store,official,borders);
   const printHistory=new PrintHistory(store,borders);
   const production=new Production(store);
+  const checkedCutFiles=new Map();
   const publicMode=Boolean((options.accessEnvironment||process.env).CARD_STUDIO_PUBLIC_URL);
   const framePreview=new DeckFramePreview(store,root,frames,borders,{python:options.runner?.python||process.env.CARDFORGE_PYTHON||'python3'});
   const chat=new StudioChat(store,root,{queue,frames,artStyles},notify,runner);
@@ -97,6 +98,19 @@ export function createStudio(options = {}) {
       saved.pages=JSON.parse(stdout);fs.writeFileSync(input,JSON.stringify(saved));
     }
     return {saved,filename};
+  }
+  async function checkedCutExport(exportId,original){
+    const {saved,filename}=original,batch=production.batch(exportId);
+    if(fingerprint({plan:saved.plan,archivePages:saved.pages??null})!==batch.layout_hash)
+      throw new HttpError(409,'Stored cut geometry or page index has changed.');
+    const stat=fs.statSync(filename);
+    const stamp=`${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${batch.artifact_hash}`;
+    if(checkedCutFiles.get(exportId)!==stamp){
+      if(await artifactHash(filename)!==batch.artifact_hash)throw new HttpError(409,'The original print file has changed.');
+      if(checkedCutFiles.size>=60)checkedCutFiles.delete(checkedCutFiles.keys().next().value);
+      checkedCutFiles.set(exportId,stamp);
+    }
+    return original;
   }
   async function cachedPrintInfo(record){
     if(!record)return null;
@@ -162,7 +176,7 @@ export function createStudio(options = {}) {
         if(sourceFingerprint!==printHistory.fingerprint(resolved,plan))throw new HttpError(409,'A print input changed while the PDF was being rendered. Export again.');
         saved.input_fingerprint=sourceFingerprint;saved.artifact_hash=await artifactHash(output);
         fs.writeFileSync(temporary,JSON.stringify(saved));fs.renameSync(temporary,input);
-        production.register(exportId,label,resolved.print_scope,plan,saved.artifact_hash);
+        production.register(exportId,label,resolved.print_scope,plan,saved.artifact_hash,saved.pages??null);
       }else{
         if(split)fs.writeFileSync(input,JSON.stringify(saved));
         printHistory.remember(resolved,settings,plan,exportId,sourceFingerprint);
@@ -199,6 +213,7 @@ export function createStudio(options = {}) {
       if(parts[0]==='api'&&parts[1]==='print-exports'&&req.method==='GET'){
         if(![3,4,5].includes(parts.length))throw new HttpError(404,'Print export not found.');
         const {saved,filename}=await savedPrintExport(parts[2]),info=printDownloadInfo(parts[2],saved);
+        if(saved.plan?.mode==='cut')await checkedCutExport(parts[2],{saved,filename});
         if(parts.length===3)return file(res,filename,saved.plan?.mode==='cut'&&saved.plan.packaging==='combined'&&url.searchParams.get('view')==='1'?null:info.filename,null,req.headers.range||'');
         if(parts[3]==='pages'&&parts.length===4)return send(res,200,info);
         if(parts[3]==='pages'&&parts.length===5){
@@ -224,14 +239,13 @@ export function createStudio(options = {}) {
           return send(res,200,await windowsPortraitStatus());
         }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
-          const batch=production.detail(batchId),{saved}=await savedPrintExport(batchId);
-          if(fingerprint(saved.plan)!==batch.layout_hash)throw new HttpError(409,'Stored cut geometry has changed.');
+          const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           return send(res,200,{...batch,...printDownloadInfo(batchId,saved)});
         }
         if(action==='paths'&&parts.length===5&&req.method==='GET'){
-          const batch=production.batch(batchId),sheet=production.sheet(batchId,Number(sheetNumber));
-          const {saved}=await savedPrintExport(batchId),plan=saved.plan;
-          if(fingerprint(plan)!==batch.layout_hash||!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
+          const sheet=production.sheet(batchId,Number(sheetNumber));
+          const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId)),plan=saved.plan;
+          if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
           const geometry=plan.sheets.find(s=>s.number===sheet.number);
           res.writeHead(200,{'Content-Type':'image/svg+xml','Content-Disposition':`attachment; filename="sheet-${sheet.number}-paths.svg"`,'Cache-Control':'no-store'});
           return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${plan.width}mm" height="${plan.height}mm" viewBox="0 0 ${plan.width} ${plan.height}"><g fill="none" stroke="black" stroke-width=".1">${geometry.paths.map(commands=>`<path d="${commands.map(items=>items.join(' ')).join(' ')}"/>`).join('')}</g></svg>`);
@@ -240,9 +254,7 @@ export function createStudio(options = {}) {
           const request=await body(req),n=Number(sheetNumber);
           let job=null;
           if(action==='simulate'||request.action==='reprint'){
-            const batch=production.batch(batchId),{saved,filename}=await savedPrintExport(batchId);
-            if(fingerprint(saved.plan)!==batch.layout_hash||await artifactHash(filename)!==batch.artifact_hash)
-              throw new HttpError(409,'The original cut geometry or print file has changed.');
+            const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
             if(action==='simulate')job=simulationJob(saved.plan,n);
           }
           return send(res,200,action==='sheet'?production.change(batchId,n,request):await production.simulate(batchId,n,request,null,job));
