@@ -10,6 +10,25 @@ export const POP_OUT_PROFILE=Object.freeze({
   tool:Object.freeze({depth:5,force:20,speed:3,passes:1})
 });
 
+// The official wider job registered and cut on the same V1.05 firmware. Its
+// centered contour locates the device origin at (10, 10) on the printed page.
+export const WIDE_POP_OUT_PROFILE=Object.freeze({
+  id:'portrait4-v105-letter-popout-wide',firmware:POP_OUT_PROFILE.firmware,
+  span:Object.freeze([4888,3918]),search:Object.freeze([118,118]),
+  bounds:Object.freeze([4888,3918]),registrationMode:200,
+  marks:Object.freeze({left:10,top:10,right:205.9,bottom:254.4,square:5.5,arm:10,stroke:.5}),
+  tool:POP_OUT_PROFILE.tool,diagnostic:'popout-wide-sheet',edgeGuard:.5,
+  slots:Object.freeze([
+    [11.45,35.9,0],[76.45,35.9,0],[141.45,35.9,0],
+    [18.95,125.9,90],[108.95,125.9,90],
+    [27.4,190.9,90],[117.4,190.9,90]
+  ].map(([x,y,rotation])=>Object.freeze({x,y,rotation})))
+});
+
+export function popOutProfile(id){
+  return [POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE].find(profile=>profile.id===id);
+}
+
 const ETX=Buffer.from([3]);
 const sectionLength=[400,40];
 const setting=['ZF127,1','ZF95,1'];
@@ -32,12 +51,12 @@ export function popOutDrawFrame(deltas){
   return Buffer.concat([Buffer.from(narrow?'BE1':'BE2'),Buffer.from(payload),ETX]);
 }
 
-function normalizePath(points,occupied){
+function normalizePath(points,occupied,bounds){
   if(!Array.isArray(points)||points.length<5||points.length>150)throw Error('Invalid Pop Out contour.');
   const normalized=[];
   for(const point of points){
     if(!Array.isArray(point)||point.length!==2||!point.every((value,axis)=>
-      Number.isInteger(value)&&value>=0&&value<=POP_OUT_PROFILE.bounds[axis]))
+      Number.isInteger(value)&&value>=0&&value<=bounds[axis]))
       throw Error('A Pop Out coordinate exceeds the captured work envelope.');
     if(!normalized.length||point.some((value,axis)=>value!==normalized.at(-1)[axis]))normalized.push([...point]);
   }
@@ -90,12 +109,12 @@ function compileContour(points){
   return frames;
 }
 
-export function compilePopOutPaths(paths){
+export function compilePopOutPaths(paths,profile=POP_OUT_PROFILE){
   if(!Array.isArray(paths)||!paths.length||paths.length>9)throw Error('Pop Out requires one to nine actual sheet paths.');
   const occupied=[];
   const packets=[];
   let frames=[],size=0;
-  for(const points of paths)for(const frame of compileContour(normalizePath(points,occupied))){
+  for(const points of paths)for(const frame of compileContour(normalizePath(points,occupied,profile.bounds))){
     // Captured application writes carry complete records in small blocks.
     if(size+frame.length>128){packets.push(Buffer.concat(frames,size));frames=[];size=0;}
     frames.push(frame);

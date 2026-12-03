@@ -11,6 +11,7 @@ on:
       - 'requirements.txt'
       - 'cardforge/**'
       - 'tests/test_print_export.py'
+      - 'tests/fixtures/portrait4*-popout-frida.json'
 
 permissions:
   contents: read
@@ -46,6 +47,9 @@ jobs:
         run: |
           ./deploy/windows/Build-Launcher.ps1
           & ./output/windows/PortraitUsb.exe list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARD_STUDIO_PORTRAIT_HELPER = (Resolve-Path ./output/windows/PortraitUsb.exe).Path
+          node --test studio/tests/portrait4-popout.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CARD_STUDIO_NODE = (Get-Command node).Source
           $env:CARDFORGE_PYTHON = (Get-Command python).Source

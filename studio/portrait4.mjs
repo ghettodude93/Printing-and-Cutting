@@ -5,7 +5,7 @@ import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
+import {WIDE_POP_OUT_PROFILE,popOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const PORTRAIT_PROTOCOL='portrait4-usbprint-type2-v1';
 export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
@@ -116,7 +116,7 @@ class UsbHelperSession{
   }
   async open(){if(await this.request(null)!=='OK')throw Error('Unexpected USB open acknowledgement.');}
   async preparePopOut(job){
-    const contour=Buffer.concat(compilePopOutPaths(job.paths));
+    const contour=Buffer.concat(compilePopOutPaths(job.paths,popOutProfile(job.profile)));
     if(await this.request('P '+contour.toString('base64'))!=='OK')throw Error('The USB helper did not accept the fixed Pop Out contour.');
   }
   async write(bytes){
@@ -143,8 +143,8 @@ export class PortraitProtocol{
   #reader=new ReplyFrames();
   #registeredJob=null;
   #registeredPopOut=null;
-  constructor(link,signal,{replyMs=2500,scanMs=60000,moveMs=30000,pollMs=300,popOutMoveMs=150000}={}){
-    Object.assign(this,{link,signal,replyMs,scanMs,moveMs,pollMs,popOutMoveMs});
+  constructor(link,signal,{replyMs=2500,scanMs=60000,moveMs=30000,pollMs=300,popOutMoveMs=150000,widePopOutMoveMs=210000}={}){
+    Object.assign(this,{link,signal,replyMs,scanMs,moveMs,pollMs,popOutMoveMs,widePopOutMoveMs});
   }
   async #reply(timeout){
     const end=performance.now()+timeout;
@@ -280,15 +280,16 @@ export class PortraitProtocol{
   async registerPopOut(job,scanOnly=false){
     this.#registeredJob=null;
     this.#registeredPopOut=null;
-    const {id,firmware,tool,span,search}=POP_OUT_PROFILE;
-    if(job.profile!==id||job.firmware!==firmware||Object.keys(tool).some(key=>job.tool?.[key]!==tool[key]))
+    const profile=popOutProfile(job.profile);
+    if(!profile||job.firmware!==profile.firmware||Object.keys(profile.tool).some(key=>job.tool?.[key]!==profile.tool[key]))
       throw Error('Pop Out requires the captured Portrait 4 V1.05 registration and tool profile.');
-    const packets=compilePopOutPaths(job.paths);
+    const {firmware,span,search}=profile;
+    const packets=compilePopOutPaths(job.paths,profile);
     const observed=await this.probePopOut();
     if(observed.firmware!==firmware||observed.status!=='ready')
       throw Error('Check the captured Portrait 4 firmware and load the matching Letter specimen.');
     await this.#write(frame('TG0','FN0','TB50,0','TR0,1'));
-    await this.#write(frame('TB99','TB52,2','TB51,400','TB53,10','TB55,1','APS',`TB123,${span},${search}`));
+    await this.#write(frame('TB99','TB52,2',`TB51,${profile.registrationMode??400}`,'TB53,10','TB55,1','APS',`TB123,${span},${search}`));
     // The scanner produces its own padded reply while ENQ status is polled.
     // This write follows the scan command even if that reply has already arrived.
     this.signal.throwIfAborted();
@@ -315,7 +316,7 @@ export class PortraitProtocol{
       if(registration==='    0'&&status==='0'&&!this.#reader.pending){
         // Obtain a fresh readiness reply after the scan acknowledgement.
         if(await this.status()!=='ready')throw Error('Portrait 4 was not ready after Pop Out registration.');
-        if(!scanOnly)this.#registeredPopOut={job,packets};
+        if(!scanOnly)this.#registeredPopOut={job,packets,profile};
         return true;
       }
       await delay(this.pollMs,undefined,{signal:this.signal});
@@ -325,17 +326,17 @@ export class PortraitProtocol{
 
   async cutPopOut(job){
     if(this.#registeredPopOut?.job!==job)throw Error('This Pop Out job requires a successful optical registration.');
-    const {packets}=this.#registeredPopOut;
+    const {packets,profile}=this.#registeredPopOut;
     this.#registeredPopOut=null;
     if(await this.status()!=='ready')throw Error('Portrait 4 is not ready for the registered Pop Out job.');
     await this.#write(queryTool);
     if(await this.#reply(this.replyMs)!==' 2, 0')throw Error('The cutter did not report an AutoBlade in the first carriage.');
-    await this.#write(frame('\\0,0',`Z${POP_OUT_PROFILE.bounds}`,'FX20,TJ0'));
+    await this.#write(frame('\\0,0',`Z${profile.bounds}`,'FX20,TJ0'));
     await this.#write(frame('!3','FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
     await this.#write(frame('!3','FC18','TF5,1'));
     await this.waitReady();
     for(const packet of packets)await this.#write(packet);
-    if(!await this.waitReady(true,this.popOutMoveMs))return {observed:false};
+    if(!await this.waitReady(true,profile===WIDE_POP_OUT_PROFILE?this.widePopOutMoveMs:this.popOutMoveMs))return {observed:false};
     await this.#write(frame('TB0'));
     await this.waitReady();
     await this.#write(frame('L0'));
@@ -378,10 +379,12 @@ export function windowsPortrait(root,env=process.env){
       }finally{await link.close();}
     },
     async sessionPopOut(job,mode,signal,work){
-      if(!available||!isDeviceId(job.device)||job.protocol!==POP_OUT_PROFILE.id||!['scan','trial'].includes(mode))
+      const profile=popOutProfile(job.protocol);
+      if(!available||!isDeviceId(job.device)||!profile||job.profile!==profile.id||!['scan','trial'].includes(mode))
         throw Error('A supervised Pop Out session requires the fixed specimen and verified device.');
       signal.throwIfAborted();
-      const link=new UsbHelperSession(helper,job.device,signal,mode==='scan'?'bench-popout-scan':'bench-popout-cut');
+      const scope=profile===WIDE_POP_OUT_PROFILE?'wide-':'';
+      const link=new UsbHelperSession(helper,job.device,signal,`bench-popout-${scope}${mode==='scan'?'scan':'cut'}`);
       try{
         await link.open();
         if(mode==='trial')await link.preparePopOut(job);

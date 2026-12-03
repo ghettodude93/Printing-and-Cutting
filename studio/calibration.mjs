@@ -4,10 +4,12 @@ import {randomUUID} from 'node:crypto';
 import {fingerprint,planCut} from './print-cut.mjs';
 import {artifactHash} from './production.mjs';
 import {isMatless,MATLESS_POP_OUT,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
-import {POP_OUT_PROFILE} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE} from './portrait4-popout.mjs';
 
 const types={scale:'Printer scale',registration:'Optical registration',single:'Single-card cut',
-  layout:'Multi-card cut',duplex:'Duplex alignment',maximum:'Maximum cards per sheet','popout-specimen':'Supervised Pop Out specimen'};
+  layout:'Multi-card cut',duplex:'Duplex alignment',maximum:'Maximum cards per sheet','popout-specimen':'Supervised Pop Out specimen',
+  [WIDE_POP_OUT_PROFILE.diagnostic]:'Supervised seven-card Pop Out trial'};
+export const isPopOutCalibration=kind=>kind==='popout-specimen'||kind===WIDE_POP_OUT_PROFILE.diagnostic;
 export function profileSettings(preferences,id=preferences.productionMaterial){
   const profile=preferences.materials[id];
   if(!profile)throw Error('Choose a saved material profile.');
@@ -50,7 +52,7 @@ export class Calibration {
   }
   run(id,saved,createNew){
     const row=this.row(id);
-    if(isMatless(saved.plan)&&!(row.kind==='popout-specimen'&&saved.plan.diagnostic===row.kind))throw Error(MATLESS_PROTOCOL_PENDING);
+    if(isMatless(saved.plan)&&!(isPopOutCalibration(row.kind)&&saved.plan.diagnostic===row.kind))throw Error(MATLESS_PROTOCOL_PENDING);
     const existing=this.store.get('SELECT id FROM calibration_runs WHERE artifact_id=? ORDER BY rowid DESC LIMIT 1',id);
     if(existing&&!createNew)return existing.id;
     const run=randomUUID();
@@ -63,16 +65,18 @@ export class Calibration {
   async prepare(request){
     const {kind}=request;
     if(!Object.hasOwn(types,kind))throw Error('Choose a calibration test.');
-    const popOutSpecimen=kind==='popout-specimen';
-    const current=this.preferences.read(),material=popOutSpecimen?'koala-matless':request.material??current.calibrationMaterial;
+    const popOutSpecimen=kind==='popout-specimen',popOutWide=kind===WIDE_POP_OUT_PROFILE.diagnostic;
+    const current=this.preferences.read(),material=isPopOutCalibration(kind)?'koala-matless':request.material??current.calibrationMaterial;
     const settings={...profileSettings(current,material),face_mode:kind==='duplex'||(request.duplex===true&&['layout','maximum'].includes(kind))?'duplex':'fronts',packaging:'per_page'};
-    if(popOutSpecimen){
+    if(isPopOutCalibration(kind)){
       const {x,y,radius}=POP_OUT_PROFILE.specimen;
       Object.assign(settings,{paper:'Letter',cut_landscape:false,cut_native:false,cut_layout:'custom',cut_capacity:1,
         cut_registration:'manual',cut_preset:'authentic',cut_radius:radius,cut_bleed:0,cut_orientation:'upright',
         cut_media_handling:MATLESS_POP_OUT,cut_material:'Koala double-sided glossy inkjet cardstock',
         cut_mat:'No cutting mat',cut_tool:'AutoBlade',cut_tool_settings:'Depth 5, force 20, speed 3, 1 pass, overcut and cross cut off',
         cut_placements:[{x,y,rotation:0}]});
+      if(popOutWide)Object.assign(settings,{cut_capacity:WIDE_POP_OUT_PROFILE.slots.length,cut_bleed:.5,cut_gap:1,
+        cut_inset:10,cut_arm:10,cut_stroke:.5,cut_orientation:'mixed',cut_placements:WIDE_POP_OUT_PROFILE.slots});
     }else if(kind==='scale'||kind==='duplex'){
       settings.cut_layout='custom';settings.cut_capacity=1;
       if(kind==='scale')settings.cut_calibration=true;
@@ -84,12 +88,12 @@ export class Calibration {
       if(settings.cut_layout==='custom')settings.cut_capacity=Number(request.customCapacity);
     }
     const proof=kind==='scale'||kind==='duplex',validations=this.production.validations();
-    const summary=planCut(settings,[],validations,{allowAlternative:true,popOutSpecimen});
+    const summary=planCut(settings,[],validations,{allowAlternative:true,popOutSpecimen,popOutWide});
     if(summary.unavailable)return {plan:summary};
     const count=proof?0:request.parts===undefined?summary.capacity:Number(request.parts);
     if(!Number.isInteger(count)||count<0||count>summary.capacity||(!proof&&!count))throw Error('Enter a position count within the selected capacity.');
     const entries=count?[{id:'diagnostic',name:'Diagnostic target',quantity:count}]:[];
-    const plan={...planCut(settings,entries,validations,{popOutSpecimen}),diagnostic:kind};
+    const plan={...planCut(settings,entries,validations,{popOutSpecimen,popOutWide}),diagnostic:kind};
     if(kind==='registration'){
       // The optical-only sheet still carries the immutable frame and mat path.
       // The hardware entry point accepts only a scan for this artifact.
@@ -131,7 +135,8 @@ export class Calibration {
   }
   record(id,request){
     const row=this.row(id),allowed={scale:['width','height'],registration:[],duplex:['alignment'],
-      single:['width','height','trim'],layout:['trim'],maximum:['trim'],'popout-specimen':['width','height','trim']}[row.kind];
+      single:['width','height','trim'],layout:['trim'],maximum:['trim'],'popout-specimen':['width','height','trim'],
+      [WIDE_POP_OUT_PROFILE.diagnostic]:['width','height','trim']}[row.kind];
     const data={};
     for(const field of allowed){
       if(request[field]===''||request[field]===undefined)continue;

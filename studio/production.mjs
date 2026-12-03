@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -248,15 +248,18 @@ export class Production{
   }
 
   beginNative(id,n,request,job){
-    const popOut=job.protocol===POP_OUT_PROFILE.id;
+    const popOut=popOutProfile(job.protocol),wide=popOut===WIDE_POP_OUT_PROFILE;
     if(isMatless(job)&&!popOut)throw Error(MATLESS_PROTOCOL_PENDING);
-    const {confirm,mode,manualDepth,loadAndCut,matlessSetup}=request;
+    const {confirm,mode,manualDepth,loadAndCut,matlessSetup,wideClearance}=request;
     if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
     const trusted=this.preferences?.read().cutter;
     if(popOut&&(mode==='cut'||!['scan','trial'].includes(mode)||matlessSetup!==true||
-      this.popOutBench?.device!==job.device||this.popOutBench.firmware!==job.firmware||job.paths.length!==1))
+      this.popOutBench?.device!==job.device||this.popOutBench?.firmware!==job.firmware||
+      job.paths.length<1||job.paths.length>(wide?WIDE_POP_OUT_PROFILE.slots.length:1)))
       throw Error('Use a supervised Pop Out session and confirm the loaded Letter specimen and cutter setup.');
+    if(wide&&mode==='trial'&&wideClearance!==true)
+      throw Error('Confirm the seven-card proof clears both pinch rollers and the cutting channel before fitting the blade.');
     if(!popOut&&trusted&&(trusted.id!==job.device||trusted.firmware!==job.firmware))
       throw Error('Reauthorize the saved cutter in Settings after a device or firmware change.');
     if(!popOut&&mode!=='cut'&&!trusted){
@@ -272,7 +275,7 @@ export class Production{
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
     const qualified=!popOut&&this.nativeQualified(job);
     if(job.compact&&!qualified)throw Error('Qualify the cutter on a standard-mark trial sheet before using compact registration marks.');
-    if(mode==='trial'&&!qualified&&(job.paths.length!==1||job.tool.passes!==1))
+    if(mode==='trial'&&!qualified&&((!wide&&job.paths.length!==1)||job.tool.passes!==1))
       throw Error('Qualify the cutter first with one card and a single-pass trial.');
     if(mode==='cut'&&(!qualified||!this.validations().some(r=>r.native===true&&r.signature===job.signature)))
       throw Error('Production cutting requires a measured cutter qualification and native validation for this exact layout.');
@@ -304,7 +307,7 @@ export class Production{
       this.store.run('UPDATE cut_native_jobs SET status=?,detail=?,changed_at=? WHERE id=?',status,detail,at(),attempt);
       this.event(id,n,state,detail);
     },{immediate:true});
-    const timer=setTimeout(()=>current.abort.abort(Error('The native cutter job timed out.')),240000);
+    const timer=setTimeout(()=>current.abort.abort(Error('The native cutter job timed out.')),wide?330000:240000);
     current.done=(async()=>{
       try{
         const execute=async protocol=>{
@@ -349,7 +352,7 @@ export class Production{
       if(this.sheet(id,n).state!=='native-await-inspection')throw Error('No native cut is awaiting physical inspection.');
       const job=this.store.get("SELECT id,mode,protocol FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
       if(!job)throw Error('Native attempt could not be verified.');
-      if(job.protocol===POP_OUT_PROFILE.id){
+      if(popOutProfile(job.protocol)){
         const dimensions=[width,height,trimError],observations={retained,throughCut,releasedCleanly,safeFeed};
         if(!dimensions.every(value=>Number.isFinite(value)&&value>=0&&value<=300)||width===0||height===0||
           !Object.values(observations).every(value=>typeof value==='boolean')||typeof notes!=='string'||notes.length>240)

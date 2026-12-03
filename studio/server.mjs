@@ -17,14 +17,15 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob} from './print-cut.mjs';
+import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob,makeWidePopOutJob} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
 import {pythonExecutable} from './python-runtime.mjs';
 import {windowsPrinters,windowsPrint,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
 import {ProductionSettings} from './production-settings.mjs';
-import {Calibration} from './calibration.mjs';
+import {Calibration,isPopOutCalibration} from './calibration.mjs';
+import {WIDE_POP_OUT_PROFILE} from './portrait4-popout.mjs';
 import {SpoolJobs} from './spool-jobs.mjs';
 import {ArtworkLibrary} from './artwork-library.mjs';import {ART_UPLOAD_BODY_LIMIT} from './uploaded-art.mjs';
 import {ArtStyles} from './art-styles.mjs';
@@ -272,7 +273,7 @@ export function createStudio(options = {}) {
         if(action==='archive'&&parts.length===4)return send(res,200,calibration.archive(artifact));
         if(action==='test'&&parts.length===4){
           const record=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
-          const supervised=record.kind==='popout-specimen'&&saved.plan.diagnostic===record.kind;
+          const supervised=isPopOutCalibration(record.kind)&&saved.plan.diagnostic===record.kind;
           if(isMatless(saved.plan)&&!supervised)throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
           if(!saved.plan.sheets.length||(!supervised&&!saved.plan.settings.native))throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
           if(await artifactHash(filename)!==record.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
@@ -365,7 +366,7 @@ export function createStudio(options = {}) {
           const trusted=preferences.read().cutter;
           const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
           const calibrationKind=saved.plan.diagnostic??null;
-          const popOutSpecimen=calibrationKind==='popout-specimen'&&calibration.artifactForRun(batchId)!==batchId;
+          const popOutSpecimen=isPopOutCalibration(calibrationKind)&&calibration.artifactForRun(batchId)!==batchId;
           const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
           return send(res,200,{...batch,sheets,calibrationKind,matless,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
             nativeConfigured,popOutSpecimen,popOutBench:popOutSpecimen&&Boolean(production.popOutBench)&&!publicMode,
@@ -395,8 +396,9 @@ export function createStudio(options = {}) {
           const sheet=production.sheet(batchId,Number(sheetNumber));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
-          if(saved.plan.diagnostic==='popout-specimen'){
-            const job=makePopOutSpecimenJob(saved.plan,sheet.number,'0'.repeat(32));
+          if(isPopOutCalibration(saved.plan.diagnostic)){
+            const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
+            const job=makeJob(saved.plan,sheet.number,'0'.repeat(32));
             return send(res,200,{paths:job.paths.length});
           }
           return send(res,200,checkPopOutSheetPaths(saved.plan,sheet.number));
@@ -406,7 +408,7 @@ export function createStudio(options = {}) {
           let job=null;
           if(action==='simulate'||!['printed','skip'].includes(request.action)){
             const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-            const specimen=saved.plan.diagnostic==='popout-specimen'&&calibration.artifactForRun(batchId)!==batchId;
+            const specimen=isPopOutCalibration(saved.plan.diagnostic)&&calibration.artifactForRun(batchId)!==batchId;
             if(isMatless(saved.plan)&&request.action!=='reprint'&&(!specimen||action!=='sheet'||!['loaded','uncertain'].includes(request.action)))
               throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
             if(action==='simulate')job=simulationJob(saved.plan,n);
@@ -420,9 +422,11 @@ export function createStudio(options = {}) {
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(isMatless(saved.plan)){
             const artifact=calibration.artifactForRun(batchId);
-            if(artifact===batchId||calibration.row(artifact).kind!=='popout-specimen'||!production.popOutBench)
+            if(artifact===batchId||!isPopOutCalibration(saved.plan.diagnostic)||
+              calibration.row(artifact).kind!==saved.plan.diagnostic||!production.popOutBench)
               throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
-            const job=makePopOutSpecimenJob(saved.plan,n,production.popOutBench.device);
+            const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
+            const job=makeJob(saved.plan,n,production.popOutBench.device);
             return send(res,202,production.beginNative(batchId,n,request,job));
           }
           if(saved.plan.diagnostic==='registration'&&request.mode!=='scan')throw new HttpError(409,'This artifact is for optical registration only.');

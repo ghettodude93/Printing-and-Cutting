@@ -467,6 +467,7 @@ export async function openCutBatch(form,api,id,scroll=false){
   const area=form.querySelector('[data-cut-batch]');
   area.closest('details').open=true;
   const focusSheet=batch.sheets.find(s=>!['completed-operator','skipped'].includes(s.state))?.number;
+  const widePopOut=batch.calibrationKind==='popout-wide-sheet';
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
@@ -481,7 +482,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         return ` <a href="${escape(url)}" target="_blank" rel="noopener">${side} PDF (${output})</a>`;
       };
       const button=(action,title)=>`<button type="button" class="button" data-action="cut-sheet"
-        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}" ${batch.popOutSpecimen?'data-popout="1"':''}>${title}</button>`;
+        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}" ${batch.popOutSpecimen?'data-popout="1"':''} ${widePopOut?'data-wide-popout="1"':''}>${title}</button>`;
       const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
         labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
       const productionReady=batch.nativeAvailable&&batch.nativeValidated&&!batch.calibrationKind&&!batch.requiresBladeCheck;
@@ -496,7 +497,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
         ${(!batch.matless||batch.popOutSpecimen)&&s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
         ${batch.popOutBench&&s.state==='ready-to-cut'?button('native-scan','Supervised registration only'):''}
-        ${batch.popOutBench&&s.state==='native-registered'?button('native-trial','Supervised single-card Pop Out cut'):''}
+        ${batch.popOutBench&&s.state==='native-registered'?button('native-trial',widePopOut?'Supervised Pop Out sheet cut':'Supervised single-card Pop Out cut'):''}
         ${nativeReady?((batch.nativeValidated&&!batch.calibrationKind)?(!batch.requiresBladeCheck?button('native-cut','Scan &amp; Cut'):''):
           button('native-scan','Native registration only')+(!batch.requiresBladeCheck&&batch.calibrationKind!=='registration'?button('native-trial','Native trial cut'):'')):''}
         ${nativeReady&&batch.requiresBladeCheck?'<p>Complete the AutoBlade check in Calibration Center before cutting.</p>':''}
@@ -704,7 +705,9 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           route=action;
           if(button.dataset.popout==='1'){
             if(!window.confirm('Confirm motion stopped and you physically inspected the specimen.'))return;
-            for(const [field,label] of [['width','Measured card width'],['height','Measured card height'],['trimError','Largest absolute trim error']]){
+            const wide=button.dataset.widePopout==='1';
+            for(const [field,label] of [['width',wide?'Width furthest from 63 mm across all cards':'Measured card width'],
+              ['height',wide?'Height furthest from 88 mm across all cards':'Measured card height'],['trimError','Largest absolute trim error']]){
               const value=window.prompt(label+' in mm');if(!value?.trim())return;
               body[field]=Number(value);
             }
@@ -731,6 +734,10 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           const setup=popOut?(body.mode==='scan'?'Remove the blade for registration only.':
             'Fit the AutoBlade in slot 1. The cutter will re-scan and use depth 5, force 20, speed 3 and one pass.') :instruction;
           if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded ${popOut?'without a mat, with its black square upper left and the right pinch roller at Letter':'and oriented on the mat'}. Clear the travel area. ${setup}`))return;
+          if(button.dataset.widePopout==='1'&&body.mode==='trial'){
+            if(!window.confirm('Confirm every printed cut outline clears both pinch rollers and remains within the cutting channel. Check the sheet is flat and has a clear feed path at the front and rear.'))return;
+            body.wideClearance=true;
+          }
           body.matlessSetup=popOut;
           body.manualDepth=body.mode!=='scan';
           body.loadAndCut=body.mode==='cut';

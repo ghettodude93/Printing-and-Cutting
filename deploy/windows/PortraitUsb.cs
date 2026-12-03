@@ -208,22 +208,39 @@ internal static class PortraitUsb
     }
     private sealed class PopOutBench
     {
-        // Only the captured profile and the centered 63 x 88 mm specimen are permitted.
+        // The original specimen and the seven fixed wide-sheet prefixes are the only approved contours.
         private const string SpecimenHash="aeb23851855c6a1f33f136dda301c72ceec659f5993a0d3f39235422eeb31674";
         private static readonly int[] PacketLengths={122,119,126,128,7};
+        private static readonly int[] WideLengths={501,1002,1503,2003,2503,3003,3503};
+        private static readonly string[] WideHashes={
+            "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
+            "6e9ab82023b7e2bf3c0c911b6aca73485fe0de40c0616541e59b7078fbdf810d",
+            "8fca2012b36692abe9bba7909fdf89af5f0a18d45e8c1b56de1ce97ea62b3f0e",
+            "d9b5256979238122b40c6fe965f5b86122201f3ca53e1973f00328705a08355e",
+            "d7d732596f490a976502b2afc4dde02c87c85b000ee60d12eddb3bae893d841e",
+            "0b0f8b4979bf13756ddde347923a2d0579a01fbadd8c96cb4ffdd29f59f6a933",
+            "f1ee215b94cc3fe7fc20c9572ee9f5bc6e60c24925b9a8cb0b4a38b7b26adbd1"
+        };
         private static readonly string[] Steps={
             "TG0|FN0|TB50,0|TR0,1", "TB99|TB52,2|TB51,400|TB53,10|TB55,1|APS|TB123,4770,3683,118,118", "TB99",
             "\\0,0|Z4771,3683|FX20,TJ0", "!3|FC0|FE0,0|FF1,0,0|FF1,1,0|FX20,TJ3", "!3|FC18|TF5,1", null,
             "TB0", "L0", "\\0,0|M0,0|TR0,0|FN0|TB50,0"
         };
-        private readonly bool cutting;
+        private readonly bool cutting,wide;
         private readonly StringBuilder response=new StringBuilder();
         private byte[] contour;
         private int stage,packet,offset;
         private bool firmwareRequested,firmware,waiting,ready,sawMotion,postScanReady,toolPending,autoBlade;
         private string registration;
 
-        public PopOutBench(bool cutting) { this.cutting=cutting; }
+        public PopOutBench(bool cutting,bool wide=false) { this.cutting=cutting; this.wide=wide; }
+
+        private string Step(int index)
+        {
+            if (wide && index==1) return "TB99|TB52,2|TB51,200|TB53,10|TB55,1|APS|TB123,4888,3918,118,118";
+            if (wide && index==3) return "\\0,0|Z4888,3918|FX20,TJ0";
+            return Steps[index];
+        }
 
         private static bool EqualBytes(byte[] actual,byte[] expected,int start=0)
         {
@@ -234,13 +251,16 @@ internal static class PortraitUsb
 
         public void Prepare(byte[] bytes)
         {
-            if (!cutting || firmwareRequested || contour!=null || bytes.Length!=502)
+            int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
+            if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502))
                 throw new IOException("Invalid supervised Pop Out specimen submission.");
             using (var sha=SHA256.Create())
             {
                 string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
-                if (digest!=SpecimenHash) throw new IOException("The contour does not match the approved Pop Out specimen.");
+                if (digest!=(wide ? WideHashes[prefix] : SpecimenHash))
+                    throw new IOException("The contour does not match the approved Pop Out specimen.");
             }
+            if (wide) { contour=bytes; return; }
             int end=0;
             foreach (int length in PacketLengths)
             {
@@ -300,12 +320,14 @@ internal static class PortraitUsb
             if (!firmware || waiting || response.Length!=0 || stage>=Steps.Length) return false;
             if (stage==6)
             {
-                if ((packet==0 && !ready) || bytes.Length!=PacketLengths[packet] || !EqualBytes(bytes,contour,offset)) return false;
+                if ((packet==0 && !ready) || bytes.Length==0 || bytes.Length>128 || bytes[bytes.Length-1]!=3 ||
+                    (!wide && bytes.Length!=PacketLengths[packet]) || !EqualBytes(bytes,contour,offset)) return false;
                 offset+=bytes.Length;
-                if (++packet==PacketLengths.Length) { stage++; ready=false; }
+                packet++;
+                if (offset==contour.Length) { stage++; ready=false; }
                 return true;
             }
-            var expected=Encoding.ASCII.GetBytes(Steps[stage].Replace('|',(char)3)+(char)3);
+            var expected=Framed(Step(stage));
             if (bytes.Length!=expected.Length || !EqualBytes(bytes,expected)) return false;
             if ((stage==0 || stage>=7) && !ready) return false;
             if (stage==3 && (!cutting || registration!="    0" || !ready || !postScanReady || !autoBlade)) return false;
@@ -352,9 +374,9 @@ internal static class PortraitUsb
             if (!value) throw new IOException("Supervised Pop Out gate self-test failed.");
         }
 
-        public static void SelfTest(byte[] drawing)
+        public static void SelfTest(byte[] drawing,bool wide=false)
         {
-            var gate=new PopOutBench(true);
+            var gate=new PopOutBench(true,wide);
             var query=new byte[]{27,5};
             Check(!gate.Permit(Framed("FG")));
             var invalid=(byte[])drawing.Clone(); invalid[30]^=1;
@@ -365,18 +387,27 @@ internal static class PortraitUsb
             Check(gate.Permit(Framed("FG")));
             gate.Observe(Framed("2|Portrait 4 V1.05    "));
             Check(gate.Permit(query)); gate.Observe(Framed("0"));
-            for (int i=0;i<3;i++) Check(gate.Permit(Framed(Steps[i])));
-            Check(!gate.Permit(Framed(Steps[3])));
+            if (wide)
+            {
+                Check(gate.Permit(Framed(Steps[0])));
+                Check(!gate.Permit(Framed(Steps[1])));
+                for (int i=1;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
+            }
+            else for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
+            Check(!gate.Permit(Framed(gate.Step(3))));
             Check(gate.Permit(query)); gate.Observe(Framed("1"));
             gate.Observe(Encoding.ASCII.GetBytes("  "));
             Check(gate.Permit(query)); gate.Observe(Framed("  0|0"));
-            Check(!gate.Permit(Framed(Steps[3])));
+            Check(!gate.Permit(Framed(gate.Step(3))));
             Check(gate.Permit(new byte[]{27,21})); gate.Observe(Framed(" 2, 0"));
-            for (int i=3;i<6;i++) Check(gate.Permit(Framed(Steps[i])));
+            if (wide) Check(!gate.Permit(Framed(Steps[3])));
+            for (int i=3;i<6;i++) Check(gate.Permit(Framed(gate.Step(i))));
             Check(gate.Permit(query)); gate.Observe(Framed("0"));
             int start=0;
-            foreach(int length in PacketLengths)
+            while(start<drawing.Length)
             {
+                int length=wide ? Math.Min(128,drawing.Length-start) : PacketLengths[gate.packet];
+                while(wide && drawing[start+length-1]!=3) length--;
                 var block=new byte[length]; Array.Copy(drawing,start,block,0,length); start+=length;
                 var malformed=(byte[])block.Clone(); malformed[length-1]=0;
                 Check(!gate.Permit(malformed)); Check(gate.Permit(block));
@@ -391,12 +422,12 @@ internal static class PortraitUsb
             }
             Check(!gate.Permit(Framed(Steps[0])));
 
-            gate=new PopOutBench(false);
+            gate=new PopOutBench(false,wide);
             Check(gate.Permit(Framed("FG"))); gate.Observe(Framed("Portrait 4 V1.05"));
             Check(gate.Permit(query)); gate.Observe(Framed("0"));
-            for (int i=0;i<3;i++) Check(gate.Permit(Framed(Steps[i])));
+            for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
             Check(gate.Permit(query)); gate.Observe(Framed("    0|0"));
-            Check(!gate.Permit(Framed(Steps[3])));
+            Check(!gate.Permit(Framed(gate.Step(3))));
         }
     }
     private static bool Allowed(byte[] bytes)
@@ -422,11 +453,12 @@ internal static class PortraitUsb
     {
         try
         {
-            if (args.Length==1 && args[0]=="self-test-popout")
+            if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide"))
             {
+                bool wideTest=args[0]=="self-test-popout-wide";
                 var input=Console.ReadLine();
-                if (input==null || input.Length>700) throw new IOException("Supply the fixed Pop Out state-test specimen.");
-                PopOutBench.SelfTest(Convert.FromBase64String(input));
+                if (input==null || input.Length>(wideTest ? 4700 : 700)) throw new IOException("Supply the fixed Pop Out state-test specimen.");
+                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest);
                 Reply("OK"); return 0;
             }
             if (args.Length==1 && args[0]=="self-test")
@@ -446,10 +478,11 @@ internal static class PortraitUsb
                     throw new IOException("USB helper fixture failed.");
                 Reply("OK"); return 0;
             }
-            bool bench = args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut");
+            bool wide = args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut");
+            bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
             if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])
                 throw new IOException("A supervised local Card Studio session is required.");
-            var gate=bench ? new PopOutBench(args[0]=="bench-popout-cut") : null;
+            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide) : null;
             bool pipes = bench || (args.Length==1 && args[0]=="list-popout") || (args.Length==2 && args[0]=="probe-popout");
             var devices = Devices(pipes ? UsbDevice : UsbPrint);
             if (args.Length==1 && (args[0]=="list" || pipes))
@@ -468,7 +501,8 @@ internal static class PortraitUsb
                 while ((line=Console.ReadLine())!=null)
                 {
                     if (line=="Q") return 0;
-                    if (line.Length>1400) throw new IOException("USB helper request too large.");
+                    if (line.Length>(wide && line.StartsWith("P ",StringComparison.Ordinal) ? 4700 : 1400))
+                        throw new IOException("USB helper request too large.");
                     if (gate!=null && line.StartsWith("P ",StringComparison.Ordinal))
                     {
                         gate.Prepare(Convert.FromBase64String(line.Substring(2)));

@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkPopOutSheetPaths,cutPolyline,planCut} from '../print-cut.mjs';
+import {checkPopOutSheetPaths,cutPolyline,makeWidePopOutJob,planCut} from '../print-cut.mjs';
 import {PortraitProtocol} from '../portrait4.mjs';
-import {POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
 
 const evidence=JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/portrait4-popout-frida.json',import.meta.url)));
 const bytesFor=item=>Buffer.from(item.hex.replaceAll(' ',''),'hex');
 const transfer=sequence=>bytesFor(evidence.transfers.find(item=>item.sequence===sequence));
+const wideEvidence=JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/portrait4-wide-popout-frida.json',import.meta.url)));
+const wideTransfer=sequence=>bytesFor(wideEvidence.transfers.find(item=>item.sequence===sequence));
 const frame=(...records)=>Buffer.from(records.join('\x03')+'\x03','ascii');
 const status=value=>[Buffer.from([27,5]),[frame(value)]];
 const firmware=[frame('FG'),[transfer(6)]];
@@ -99,6 +102,62 @@ test('saved partial sheet preflight compiles only actual paths and rejects out-o
   assert.throws(()=>compilePopOutPaths([points.map(([y,x])=>[y+4700,x])]),/envelope/);
   assert.throws(()=>compilePopOutPaths([points.slice(0,-1)]),/close/);
 });
+
+const wideInput={cut_media_handling:'matless-popout',cut_registration:'manual',cut_inset:10,cut_arm:10};
+function widePlan(quantity){
+  const profile=WIDE_POP_OUT_PROFILE;
+  return {...planCut({...wideInput,cut_layout:'custom',cut_capacity:7,cut_placements:profile.slots},
+    [{id:'test',name:'Test card',quantity}],[],{popOutWide:true}),diagnostic:profile.diagnostic};
+}
+
+test('captured wide frame fits seven full-size cards, preserves marks, and checks every saved trim',()=>{
+  const profile=WIDE_POP_OUT_PROFILE,device='1'.repeat(32);
+  const trial=planCut({...wideInput,cut_layout:'8'},[],[],{popOutWide:true,allowAlternative:true});
+  assert.equal(trial.maximum_trial,7);
+  assert.equal(trial.unavailable,true);
+  const plan=widePlan(7),marks=plan.pages[0].marks;
+  assert.deepEqual(marks[0],{x:10,y:10,w:5.5,h:5.5});
+  assert.equal(marks[2].x+marks[2].w/2-10,profile.span[1]/20);
+  assert.equal(marks[4].y+marks[4].h/2-10,profile.span[0]/20);
+  const full=makeWidePopOutJob(plan,1,device);
+  const partial=makeWidePopOutJob(widePlan(2),1,device);
+  assert.deepEqual(partial.paths,full.paths.slice(0,2));
+  for(const [index,path] of full.paths.entries()){
+    const extents=path[0].map((_,axis)=>Math.max(...path.map(point=>point[axis]))-Math.min(...path.map(point=>point[axis])));
+    assert.deepEqual(extents,index<3?[1760,1260]:[1260,1760]);
+    assert.ok(path.every(point=>point.every((coordinate,axis)=>coordinate>=10&&coordinate<=profile.bounds[axis]-10)));
+  }
+  assert.throws(()=>compilePopOutPaths(full.paths),/envelope/);
+  plan.sheets[0].sheet_trims[0].x+=1;
+  assert.throws(()=>makeWidePopOutJob(plan,1,device),/match/);
+});
+
+test('wide native session sends the captured registration and work boundary and recognizes the padded result',async()=>{
+  const profile=WIDE_POP_OUT_PROFILE,job=makeWidePopOutJob(widePlan(7),1,'1'.repeat(32));
+  const packets=compilePopOutPaths(job.paths,profile);
+  const setup=[[frame('FG'),[wideTransfer(22)]],status('0'),...[1732,1734,1736].map(s=>[wideTransfer(s),[]])];
+  const replies=[...setup,[Buffer.from([27,5]),[wideTransfer(1798),wideTransfer(1802)]],status('0'),status('0'),
+    [Buffer.from([27,21]),[frame(' 2, 0')]],...[1804,1810,1812].map(s=>[wideTransfer(s),[]]),status('0'),
+    ...packets.map(packet=>[packet,[]]),status('1'),status('0'),[wideTransfer(2016),[]],status('0'),
+    [wideTransfer(2022),[]],status('0'),[wideTransfer(2032),[]],status('1'),status('0')];
+  const {protocol,done}=transcript(replies);
+  assert.equal(await protocol.registerPopOut(job),true);
+  assert.deepEqual(await protocol.cutPopOut(job),{observed:true});
+  await assert.rejects(protocol.cutPopOut(job),/successful optical/);
+  done();
+});
+
+test('the compiled Windows USB gate accepts each approved prefix without a connected cutter',
+  {skip:process.platform!=='win32'||!process.env.CARD_STUDIO_PORTRAIT_HELPER},()=>{
+    for(let count=1;count<=7;count++){
+      const job=makeWidePopOutJob(widePlan(count),1,'1'.repeat(32));
+      const encoded=Buffer.concat(compilePopOutPaths(job.paths,WIDE_POP_OUT_PROFILE)).toString('base64');
+      const run=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide'],
+        {input:encoded+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+      assert.equal(run.status,0,run.error?.message??run.stdout);
+      assert.equal(run.stdout.trim(),'OK');
+    }
+  });
 
 test('pipe probe ignores unsolicited bare startup status and keeps the actual firmware and readiness',async()=>{
   const {protocol,done}=transcript([[frame('FG'),[Buffer.concat([frame('2'),transfer(6),frame('2')])]],status('2')]);

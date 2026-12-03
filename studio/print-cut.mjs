@@ -3,7 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -76,8 +76,8 @@ function settingsOf(s){
   return config;
 }
 
-function specimenMarks(){
-  const {left,top,right:far,bottom:feed,square,arm,stroke}=POP_OUT_PROFILE.marks,half=stroke/2;
+function specimenMarks(profile=POP_OUT_PROFILE){
+  const {left,top,right:far,bottom:feed,square,arm,stroke}=profile.marks,half=stroke/2;
   return [rect(left,top,square,square),rect(far-arm+half,top-half,arm,stroke),
     rect(far-half,top-half,stroke,arm),rect(left-half,feed-arm+half,stroke,arm),rect(left-half,feed-half,arm,stroke)];
 }
@@ -90,13 +90,14 @@ function sheetGeometry(config){
   const toPage=r=>landscape?rect(mh-bottom(r),r.x,r.h,r.w):r;
   const toMat=r=>landscape?rect(r.y,mh-right(r),r.h,r.w):r;
   const printable=rect(m.left,m.top,width-m.left-m.right,height-m.top-m.bottom);
-  if(config.pop_out_specimen){
-    const {left,top,right:far,bottom:feed,square,arm,stroke}=POP_OUT_PROFILE.marks,pad=4;
-    const marks=specimenMarks();
+  if(config.pop_out_specimen||config.pop_out_wide){
+    const profile=config.pop_out_wide?WIDE_POP_OUT_PROFILE:POP_OUT_PROFILE;
+    const {left,top,right:far,bottom:feed,square,arm,stroke}=profile.marks,pad=4;
+    const marks=specimenMarks(profile);
     if(marks.some(mark=>!inside(mark,printable)))throw Error('The captured-profile specimen marks exceed the saved printer margins.');
-    return {width,height,printable,cuttable:rect(left,top,far-left,feed-top),marks,
+    return {width,height,printable,cuttable:grow(rect(left,top,far-left,feed-top),-(profile.edgeGuard??0)),marks,
       exclusions:[rect(left,top,arm,arm),rect(far-arm,top,arm,arm),rect(left,feed-arm,arm,arm)].map(zone=>grow(zone,pad)),
-      toMat,proof,registration:{id:POP_OUT_PROFILE.id,left,top,square,arm,stroke,clearance:pad,
+      toMat,proof,registration:{id:profile.id,left,top,square,arm,stroke,clearance:pad,
         sheet_width:mw,sheet_height:mh,span_x:round(far-left),span_y:round(feed-top),page_to_sheet:[1,0,0,1,0,0],side:'first'}};
   }
   const {left:reserveLeft,right:reserveRight,leading,trailing}=proof?.reserve??{left:0,right:0,leading:0,trailing:0};
@@ -365,6 +366,31 @@ export function makePopOutSpecimenJob(plan,number,device){
     paths:[cutPolyline(trim,plan.radius).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)])]};
 }
 
+export function makeWidePopOutJob(plan,number,device){
+  const profile=WIDE_POP_OUT_PROFILE;
+  const sheet=plan.sheets[0],page=plan.pages[0],reg=plan.settings.registration;
+  const count=sheet?.sheet_trims?.length;
+  if(!isMatless(plan)||plan.diagnostic!==profile.diagnostic||!plan.settings.pop_out_wide||
+    plan.paper!=='Letter'||plan.landscape||plan.face_mode!=='fronts'||plan.width!==215.9||plan.height!==279.4||
+    plan.card_width!==63||plan.card_height!==88||plan.radius!==2.5||plan.bleed!==.5||plan.gap!==1||
+    plan.capacity!==profile.slots.length||plan.sheets.length!==1||plan.pages.length!==1||number!==1||
+    sheet?.number!==1||sheet.front!==1||sheet.back!==null||page?.number!==1||page.sheet!==1||
+    reg?.id!==profile.id||reg.left!==profile.marks.left||reg.top!==profile.marks.top||
+    reg.span_x!==profile.span[1]/20||reg.span_y!==profile.span[0]/20||
+    fingerprint(page.marks)!==fingerprint(specimenMarks(profile))||
+    !count||count>profile.slots.length||plan.count!==count||page.cards.length!==count||!isDeviceId(device))
+    throw Error('Use the original supervised wide Letter Pop Out test sheet.');
+  const trims=profile.slots.slice(0,count).map(({x,y,rotation})=>rotation?rect(x,y,88,63):rect(x,y,63,88));
+  const printed=trims.map((trim,i)=>({trim,bleed:grow(trim,.5),rotation:profile.slots[i].rotation}));
+  if(fingerprint(sheet.sheet_trims)!==fingerprint(trims)||
+    fingerprint(page.cards.map(({trim,bleed,rotation})=>({trim,bleed,rotation})))!==fingerprint(printed)||
+    fingerprint(sheet.paths)!==fingerprint(trims.map(trim=>roundedPath(trim,2.5))))
+    throw Error('The printed and cut paths must match the approved test positions.');
+  return {device,firmware:profile.firmware,protocol:profile.id,profile:profile.id,
+    media_handling:MATLESS_POP_OUT,signature:plan.signature,tool:profile.tool,
+    paths:trims.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
+}
+
 function findLayout(base,input,selection,target,records,allowAlternative){
   const optimize=input.cut_registration==='auto';
   const choices=[];
@@ -411,12 +437,18 @@ function findLayout(base,input,selection,target,records,allowAlternative){
     maximumValidated:Math.max(0,...choices.filter(x=>x.qualified).map(x=>x.capacity))||null};
 }
 
-export function planCut(input,entries,records=[],{allowAlternative=false,popOutSpecimen=false}={}){
+export function planCut(input,entries,records=[],{allowAlternative=false,popOutSpecimen=false,popOutWide=false}={}){
   const base=settingsOf(input);
   if(popOutSpecimen){
     if(!isMatless(base)||base.paper!=='Letter'||base.landscape||base.face_mode!=='fronts')
       throw Error('Prepare the Pop Out specimen on single-sided portrait Letter cardstock.');
     base.pop_out_specimen=true;
+  }
+  if(popOutWide){
+    if(!isMatless(base)||base.paper!=='Letter'||base.landscape||base.face_mode!=='fronts'||
+      base.card_width!==63||base.card_height!==88||base.radius!==2.5||base.bleed!==.5||base.gap!==1)
+      throw Error('Use the fixed single-sided full-size Pop Out sheet settings.');
+    base.pop_out_wide=true;
   }
   const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
   const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
@@ -483,7 +515,8 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const nativeProfile=portraitRegistration(g.registration,c.paper);
   return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,
-    maximum_validated:maximumValidated,registration_profile:(g.proof?layoutProfile:nativeProfile)?.name??'Manual marks',
+    maximum_validated:maximumValidated,registration_profile:popOutWide?'Captured wide Letter marks':
+      (g.proof?layoutProfile:nativeProfile)?.name??'Manual marks',
     native_geometry:Boolean(nativeProfile)&&capacity<=9,
     ...(g.proof?{media_geometry:g.proof}:{}),
     width:g.width,height:g.height,printable:g.printable,cuttable:g.cuttable,exclusions:g.exclusions,

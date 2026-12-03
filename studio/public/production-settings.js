@@ -130,7 +130,8 @@ export class ProductionSettingsPage {
       <div class="production-settings-grid">
       <section class="compact-panel"><h2>Prepare a test</h2><p>Start with ordinary paper. Test the glossy profile separately before production.</p>
         ${control('test_kind','Test',[['scale','Printer scale'],['registration','Optical registration only'],['single','Single-card cut'],
-          ['layout','Multiple-card cut'],['duplex','Double-sided alignment'],['maximum','Maximum capacity'],['popout-specimen','Supervised Pop Out specimen']],'scale')}
+          ['layout','Multiple-card cut'],['duplex','Double-sided alignment'],['maximum','Maximum capacity'],
+          ['popout-specimen','Supervised Pop Out specimen'],['popout-wide-sheet','Supervised seven-card Pop Out trial']],'scale')}
         ${control('test_material','Test material',profiles,s.calibrationMaterial)}
         ${control('test_capacity','Multiple-card layout',[['6','Six'],['7','Seven'],['8','Eight'],['9','Nine'],['custom','Custom']],'6')}
         ${input('test_custom','Custom positions per sheet','6','type="number" min="1" max="9"')}
@@ -163,7 +164,8 @@ export class ProductionSettingsPage {
     }
     const {plan,pages}=artifact,first=pages[0],proof=artifact.kind==='scale'||artifact.kind==='duplex';
     const matless=plan.media_handling==='matless-popout';
-    const popOut=artifact.kind==='popout-specimen';
+    const wide=artifact.kind==='popout-wide-sheet';
+    const popOut=wide||artifact.kind==='popout-specimen';
     const native=!matless&&plan.settings.native;
     const observations=[['','Unmeasured'],['yes','Yes'],['no','No']];
     const measure=artifact.kind==='scale'?['width','height']:artifact.kind==='duplex'?['alignment']:
@@ -171,6 +173,7 @@ export class ProductionSettingsPage {
     out.innerHTML=`<section class="compact-panel calibration-artifact"><h2>${escape(artifact.label)}</h2>
       <p>${artifact.kind==='scale'?'Measure both edges of the 100 × 100 mm square.':
         artifact.kind==='duplex'?'Compare the crosshairs on both sides after manual feeding.':
+        wide?'Print this Koala Letter trial at Actual Size. Check the marks and clearance at both rollers. Authorize the unloaded cutter in Settings, then run registration with the blade removed.':
         popOut?'Print this single-card Koala Letter specimen at Actual Size. Authorize the unloaded cutter in Settings first. Run registration only with the blade removed.':
         matless?'Matless Letter proof. Native motion requires registration and retention qualification.':
         artifact.kind==='registration'?'Load the square mark at the upper left and run registration without the blade.':

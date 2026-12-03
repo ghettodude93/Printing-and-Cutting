@@ -57,7 +57,7 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     },
     sessionPopOut:async(job,mode,signal,run)=>{
       assert.equal(job.device,pipeDevice);
-      assert.equal(job.paths.length,1);
+      assert.equal(job.paths.length,job.protocol==='portrait4-v105-letter-popout-wide'?7:1);
       signal.throwIfAborted(); supervised.push(mode);
       return run({registerPopOut:async(_job,scanOnly)=>scanOnly===(mode==='scan'),cutPopOut:async()=>({observed:true})});
     },
@@ -152,9 +152,9 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     await post(native,{...confirm,mode:'cut'},400);
     await post(native,{...confirm,mode:'trial'},400);
     await post(native,{mode:'scan',confirm:true},400);
-    async function waitFor(state){
+    async function waitFor(state,batchId=run){
       for(let i=0;i<30;i++){
-        const result=await (await fetch(origin+'/api/production/batch/'+run)).json();
+        const result=await (await fetch(origin+'/api/production/batch/'+batchId)).json();
         if(result.sheets[0].state===state)return;
         await delay(10);
       }
@@ -171,6 +171,22 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     assert.deepEqual(supervised,['scan','trial']);
     assert.equal(app.store.get("SELECT status FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",run).status,'bench-review');
     await post('calibration/qualify/'+specimen.id,{},409);
+    const wide=await post('calibration/prepare',{kind:'popout-wide-sheet'});
+    assert.equal(wide.plan.pages[0].cards.length,7);
+    const {batch_id:wideRun}=await post('calibration/test/'+wide.id);
+    const wideNative='production/native/'+wideRun+'/1',wideSheet='production/sheet/'+wideRun+'/1';
+    await post(wideSheet,{action:'printed',confirm:true});
+    await post(wideSheet,{action:'loaded',confirm:true});
+    await post(wideNative,{...confirm,wideClearance:true,mode:'trial'},400);
+    await post(wideNative,{...confirm,mode:'scan'},202);
+    await waitFor('native-registered',wideRun);
+    assert.match((await post(wideNative,{...confirm,mode:'trial'},400)).error,/both pinch rollers/);
+    await post(wideNative,{...confirm,wideClearance:true,mode:'cut'},400);
+    await post(wideNative,{...confirm,wideClearance:true,mode:'trial'},202);
+    await waitFor('native-await-inspection',wideRun);
+    assert.deepEqual(supervised,['scan','trial','scan','trial']);
+    assert.equal(app.store.get("SELECT path_count FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",wideRun).path_count,7);
+    await post('calibration/qualify/'+wide.id,{},409);
     await post('calibration/archive/'+scale.id);
     assert.equal((await post('calibration/history')).some(a=>a.id===scale.id),false);
   }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}
