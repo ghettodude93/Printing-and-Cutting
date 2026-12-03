@@ -74,7 +74,8 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem ./output/setup/Card-Studio-Setup-*-x64.exe | Select-Object -First 1
-          ./deploy/windows/Test-Setup.ps1 -Setup $setup.FullName -TestDirectory (Join-Path $env:RUNNER_TEMP 'card-studio-setup-test')
+          $deepRoot = Join-Path $env:RUNNER_TEMP ('card-studio-setup-' + ('nested-installation-location-' * 4))
+          ./deploy/windows/Test-Setup.ps1 -Setup $setup.FullName -TestDirectory $deepRoot
       - uses: actions/upload-artifact@v4
         with:
           name: Card-Studio-Phase-3-Windows-Setup-x64

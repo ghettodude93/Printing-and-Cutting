@@ -186,7 +186,7 @@ internal static class Setup
                 if(Directory.Exists(temporary)&&Path.GetFullPath(temporary).StartsWith(
                     Path.GetFullPath(installRoot).TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&
                     (File.GetAttributes(temporary)&FileAttributes.ReparsePoint)==0)
-                    Directory.Delete(temporary,true);
+                    Directory.Delete(FileSystemPath(temporary),true);
             }
         }
     }
@@ -204,10 +204,16 @@ internal static class Setup
                 string destination=Path.GetFullPath(Path.Combine(target,relative.Replace('/',Path.DirectorySeparatorChar)));
                 if(!destination.StartsWith(boundary,StringComparison.OrdinalIgnoreCase)||relative.Contains(":"))
                     throw new IOException("An archive entry resolved outside the installation.");
-                Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                entry.ExtractToFile(destination,false);
+                Directory.CreateDirectory(FileSystemPath(Path.GetDirectoryName(destination)));
+                entry.ExtractToFile(FileSystemPath(destination),false);
             }
         }
+    }
+
+    private static string FileSystemPath(string path)
+    {
+        if(path.StartsWith(@"\\?\",StringComparison.Ordinal))return path;
+        return path.StartsWith(@"\\",StringComparison.Ordinal)?@"\\?\UNC\"+path.Substring(2):@"\\?\"+path;
     }
 
     private static void Backup(string library)
@@ -225,7 +231,7 @@ internal static class Setup
             FileStream db=null;
             try
             {
-                try{if(File.Exists(database))db=File.Open(database,FileMode.Open,FileAccess.Read,FileShare.None);}
+                try{if(File.Exists(FileSystemPath(database)))db=File.Open(FileSystemPath(database),FileMode.Open,FileAccess.Read,FileShare.None);}
                 catch(IOException){throw new IOException("The existing library is in use. Stop the existing Card Studio using its notification-area icon, then run Setup again.");}
                 CopyTree(root,backup,database,db);
                 File.WriteAllText(Path.Combine(backup,"Card-Studio.backup-source.txt"),root);
@@ -236,19 +242,19 @@ internal static class Setup
 
     private static void CopyTree(string source,string target,string database,Stream openDatabase)
     {
-        if((File.GetAttributes(source)&FileAttributes.ReparsePoint)!=0)throw new IOException("A library folder is linked elsewhere. Back it up before upgrading.");
-        Directory.CreateDirectory(target);
-        foreach(string file in Directory.GetFiles(source))
+        if((File.GetAttributes(FileSystemPath(source))&FileAttributes.ReparsePoint)!=0)throw new IOException("A library folder is linked elsewhere. Back it up before upgrading.");
+        Directory.CreateDirectory(FileSystemPath(target));
+        foreach(string file in Directory.GetFiles(FileSystemPath(source)))
         {
             if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException("A library file is linked elsewhere. Back it up before upgrading.");
-            string destination=Path.Combine(target,Path.GetFileName(file));
-            if(openDatabase!=null&&String.Equals(file,database,StringComparison.OrdinalIgnoreCase))
+            string destination=FileSystemPath(Path.Combine(target,Path.GetFileName(file)));
+            if(openDatabase!=null&&String.Equals(file,FileSystemPath(database),StringComparison.OrdinalIgnoreCase))
             {
                 using(var output=File.Create(destination))openDatabase.CopyTo(output);
             }
             else File.Copy(file,destination);
         }
-        foreach(string directory in Directory.GetDirectories(source))
+        foreach(string directory in Directory.GetDirectories(FileSystemPath(source)))
             CopyTree(directory,Path.Combine(target,Path.GetFileName(directory)),database,openDatabase);
     }
 
