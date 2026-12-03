@@ -5,6 +5,8 @@ export const POP_OUT_PROFILE=Object.freeze({
   firmware:'Portrait 4 V1.05',
   span:Object.freeze([4770,3683]),search:Object.freeze([118,118]),
   bounds:Object.freeze([4771,3683]),
+  marks:Object.freeze({left:15.5,top:15,right:199.65,bottom:253.5,square:5.5,arm:20,stroke:.5}),
+  specimen:Object.freeze({x:76.45,y:95.7,w:63,h:88,radius:2.5}),
   tool:Object.freeze({depth:5,force:20,speed:3,passes:1})
 });
 

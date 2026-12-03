@@ -53,7 +53,8 @@ function transcript(expected,overrides={}){
 
 const start=()=>[firmware,status('0'),[transfer(1152),[]],[transfer(1154),[]],[transfer(1156),[]]];
 const registered=()=>[...start(),[Buffer.from([27,5]),[Buffer.from('1\x03  '),Buffer.from('  0\x03')]],status('0'),status('0')];
-const toolSetup=()=>[status('0'),[transfer(1228),[]],[transfer(1234),[]],[transfer(1236),[]],status('0')];
+const toolSetup=()=>[status('0'),[Buffer.from([27,21]),[frame(' 2, 0')]],
+  [transfer(1228),[]],[transfer(1234),[]],[transfer(1236),[]],status('0')];
 
 test('binary encoding round-trips every captured relative draw record',()=>{
   const captured=evidence.transfers.filter(t=>t.direction==='out'&&t.sequence>=1246&&t.sequence<=1314);

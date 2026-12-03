@@ -84,7 +84,8 @@ class UsbHelperSession{
   #pending=null;
   #stopped=false;
   constructor(helper,id,signal,action='session'){
-    this.child=spawn(helper,[action,id],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+    const env=action.startsWith('bench-popout-')?{...process.env,CARD_STUDIO_POPOUT_BENCH_CHILD:`${id}:${action}`}:process.env;
+    this.child=spawn(helper,[action,id],{env,windowsHide:true,stdio:['pipe','pipe','ignore']});
     this.exit=new Promise(resolve=>this.child.once('close',resolve));
     this.lines=createInterface({input:this.child.stdout});
     this.lines.on('line',line=>{
@@ -114,6 +115,10 @@ class UsbHelperSession{
     }finally{clearTimeout(timer);this.#pending=null;}
   }
   async open(){if(await this.request(null)!=='OK')throw Error('Unexpected USB open acknowledgement.');}
+  async preparePopOut(job){
+    const contour=Buffer.concat(compilePopOutPaths(job.paths));
+    if(await this.request('P '+contour.toString('base64'))!=='OK')throw Error('The USB helper did not accept the fixed Pop Out contour.');
+  }
   async write(bytes){
     if(await this.request('W '+bytes.toString('base64'))!=='OK')throw Error('Unexpected USB write acknowledgement.');
   }
@@ -323,6 +328,8 @@ export class PortraitProtocol{
     const {packets}=this.#registeredPopOut;
     this.#registeredPopOut=null;
     if(await this.status()!=='ready')throw Error('Portrait 4 is not ready for the registered Pop Out job.');
+    await this.#write(queryTool);
+    if(await this.#reply(this.replyMs)!==' 2, 0')throw Error('The cutter did not report an AutoBlade in the first carriage.');
     await this.#write(frame('\\0,0',`Z${POP_OUT_PROFILE.bounds}`,'FX20,TJ0'));
     await this.#write(frame('!3','FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
     await this.#write(frame('!3','FC18','TF5,1'));
@@ -368,6 +375,17 @@ export function windowsPortrait(root,env=process.env){
         await link.open();
         const protocol=new PortraitProtocol(link,signal);
         return {device,...await protocol.probePopOut()};
+      }finally{await link.close();}
+    },
+    async sessionPopOut(job,mode,signal,work){
+      if(!available||!isDeviceId(job.device)||job.protocol!==POP_OUT_PROFILE.id||!['scan','trial'].includes(mode))
+        throw Error('A supervised Pop Out session requires the fixed specimen and verified device.');
+      signal.throwIfAborted();
+      const link=new UsbHelperSession(helper,job.device,signal,mode==='scan'?'bench-popout-scan':'bench-popout-cut');
+      try{
+        await link.open();
+        if(mode==='trial')await link.preparePopOut(job);
+        return await work(new PortraitProtocol(link,signal));
       }finally{await link.close();}
     },
     async session(device,signal,work){

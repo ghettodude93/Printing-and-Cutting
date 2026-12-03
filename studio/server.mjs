@@ -17,7 +17,7 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths} from './print-cut.mjs';
+import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
@@ -272,8 +272,9 @@ export function createStudio(options = {}) {
         if(action==='archive'&&parts.length===4)return send(res,200,calibration.archive(artifact));
         if(action==='test'&&parts.length===4){
           const record=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
-          if(isMatless(saved.plan))throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
-          if(!saved.plan.sheets.length||!saved.plan.settings.native)throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
+          const supervised=record.kind==='popout-specimen'&&saved.plan.diagnostic===record.kind;
+          if(isMatless(saved.plan)&&!supervised)throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
+          if(!saved.plan.sheets.length||(!supervised&&!saved.plan.settings.native))throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
           if(await artifactHash(filename)!==record.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
           return send(res,200,{batch_id:calibration.run(artifact,saved,request.newAttempt===true)});
         }
@@ -355,6 +356,8 @@ export function createStudio(options = {}) {
         if(action==='bench'&&parts.length===3&&req.method==='POST'){
           return send(res,200,production.enableBench(await body(req)));
         }
+        if(action==='popout-bench'&&parts.length===3&&req.method==='POST')
+          return send(res,200,production.enablePopOutBench(await body(req)));
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           const matless=isMatless(saved.plan);
@@ -362,9 +365,11 @@ export function createStudio(options = {}) {
           const trusted=preferences.read().cutter;
           const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
           const calibrationKind=saved.plan.diagnostic??null;
+          const popOutSpecimen=calibrationKind==='popout-specimen'&&calibration.artifactForRun(batchId)!==batchId;
           const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
           return send(res,200,{...batch,sheets,calibrationKind,matless,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
-            nativeConfigured,requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
+            nativeConfigured,popOutSpecimen,popOutBench:popOutSpecimen&&Boolean(production.popOutBench)&&!publicMode,
+            requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
             nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
         }
         if(['print','print-status'].includes(action)&&parts.length===5&&req.method==='POST'){
@@ -390,6 +395,10 @@ export function createStudio(options = {}) {
           const sheet=production.sheet(batchId,Number(sheetNumber));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
+          if(saved.plan.diagnostic==='popout-specimen'){
+            const job=makePopOutSpecimenJob(saved.plan,sheet.number,'0'.repeat(32));
+            return send(res,200,{paths:job.paths.length});
+          }
           return send(res,200,checkPopOutSheetPaths(saved.plan,sheet.number));
         }
         if(parts.length===5&&req.method==='POST'&&['sheet','simulate'].includes(action)){
@@ -397,7 +406,9 @@ export function createStudio(options = {}) {
           let job=null;
           if(action==='simulate'||!['printed','skip'].includes(request.action)){
             const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-            if(isMatless(saved.plan)&&request.action!=='reprint')throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
+            const specimen=saved.plan.diagnostic==='popout-specimen'&&calibration.artifactForRun(batchId)!==batchId;
+            if(isMatless(saved.plan)&&request.action!=='reprint'&&(!specimen||action!=='sheet'||!['loaded','uncertain'].includes(request.action)))
+              throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
             if(action==='simulate')job=simulationJob(saved.plan,n);
           }
           return send(res,200,action==='sheet'?production.change(batchId,n,request):await production.simulate(batchId,n,request,null,job));
@@ -407,7 +418,13 @@ export function createStudio(options = {}) {
           if(action==='native-cancel')return send(res,200,production.cancelNative(batchId,n,request.confirm));
           if(action==='native-inspect')return send(res,200,production.measureNative(batchId,n,request));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-          if(isMatless(saved.plan))throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
+          if(isMatless(saved.plan)){
+            const artifact=calibration.artifactForRun(batchId);
+            if(artifact===batchId||calibration.row(artifact).kind!=='popout-specimen'||!production.popOutBench)
+              throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
+            const job=makePopOutSpecimenJob(saved.plan,n,production.popOutBench.device);
+            return send(res,202,production.beginNative(batchId,n,request,job));
+          }
           if(saved.plan.diagnostic==='registration'&&request.mode!=='scan')throw new HttpError(409,'This artifact is for optical registration only.');
           const job=makeNativeJob(saved.plan,n,simulationJob(saved.plan,n));
           return send(res,202,production.beginNative(batchId,n,request,job));

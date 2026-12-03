@@ -6,6 +6,7 @@ import test from 'node:test';
 import {ProductionSettings} from '../production-settings.mjs';
 import {Store} from '../store.mjs';
 import {createStudio} from '../server.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const cutter='0123456789abcdef0123456789abcdef';
 const firmware='Portrait 4 V1.05';
@@ -46,12 +47,19 @@ test('production settings restore durable defaults, import browser profiles once
 test('empty-library calibration is low-ink, deduplicated and independent of production; printing is explicit and tracked by page',async()=>{
   const dir=localDirectory(),submissions=[];
   const pipeDevice='1'.repeat(32);
+  const supervised=[];
   const nativeCutter={available:true,bench:false,discover:async()=>({devices:[{id:cutter,model:'Portrait 4'}]}),
     discoverPopOut:async()=>[{id:pipeDevice,model:'Portrait 4'}],
     probePopOut:async(id,signal)=>{
       assert.equal(id,pipeDevice);
       signal.throwIfAborted();
       return {device:id,firmware,status:'unloaded'};
+    },
+    sessionPopOut:async(job,mode,signal,run)=>{
+      assert.equal(job.device,pipeDevice);
+      assert.equal(job.paths.length,1);
+      signal.throwIfAborted(); supervised.push(mode);
+      return run({registerPopOut:async(_job,scanOnly)=>scanOnly===(mode==='scan'),cutPopOut:async()=>({observed:true})});
     },
     session:async(id,_signal,work)=>{
       assert.equal(id,cutter);
@@ -129,6 +137,40 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     assert.equal(registration.plan.pages[0].cards.length,0);
     const optical=await post('calibration/test/'+registration.id);
     assert.match((await post('production/native/'+optical.batch_id+'/1',{mode:'trial',confirm:true},409)).error,/registration only/);
+    const specimen=await post('calibration/prepare',{kind:'popout-specimen'});
+    const marks=specimen.plan.pages[0].marks;
+    assert.deepEqual(marks[0],{x:15.5,y:15,w:5.5,h:5.5});
+    assert.equal(marks[2].x+marks[2].w/2,199.65);
+    assert.equal(marks[4].y+marks[4].h/2,253.5);
+    const {batch_id:run}=await post('calibration/test/'+specimen.id);
+    const native='production/native/'+run+'/1',sheet='production/sheet/'+run+'/1';
+    const confirm={confirm:true,matlessSetup:true};
+    await post(sheet,{action:'printed',confirm:true});
+    await post(sheet,{action:'loaded',confirm:true});
+    await post(native,{...confirm,mode:'scan'},409);
+    await post('production/popout-bench',{device:pipeDevice,confirm:true});
+    await post(native,{...confirm,mode:'cut'},400);
+    await post(native,{...confirm,mode:'trial'},400);
+    await post(native,{mode:'scan',confirm:true},400);
+    async function waitFor(state){
+      for(let i=0;i<30;i++){
+        const result=await (await fetch(origin+'/api/production/batch/'+run)).json();
+        if(result.sheets[0].state===state)return;
+        await delay(10);
+      }
+      assert.fail('The supervised bench did not reach '+state);
+    }
+    await post(native,{...confirm,mode:'scan'},202);
+    await waitFor('native-registered');
+    await post(native,{...confirm,mode:'trial'},202);
+    await waitFor('native-await-inspection');
+    await post(native,{...confirm,mode:'trial'},400);
+    const inspected=await post('production/native-inspect/'+run+'/1',{confirm:true,width:63,height:88,trimError:.1,
+      retained:false,throughCut:true,releasedCleanly:true,safeFeed:true,notes:'Clean card detached before unloading in the fixture.'});
+    assert.equal(inspected.sheets[0].state,'inspection-required');
+    assert.deepEqual(supervised,['scan','trial']);
+    assert.equal(app.store.get("SELECT status FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",run).status,'bench-review');
+    await post('calibration/qualify/'+specimen.id,{},409);
     await post('calibration/archive/'+scale.id);
     assert.equal((await post('calibration/history')).some(a=>a.id===scale.id),false);
   }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}

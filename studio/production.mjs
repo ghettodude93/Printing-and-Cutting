@@ -3,6 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
+import {POP_OUT_PROFILE} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -177,13 +178,28 @@ export class Production{
     const abort=new AbortController();
     this.probeAbort=abort;
     try{
-      if(popOut)return await this.native.probePopOut(device,abort.signal);
+      if(popOut){
+        this.lastPopOutProbe=null;
+        const result=await this.native.probePopOut(device,abort.signal);
+        this.lastPopOutProbe={...result,time:Date.now()};
+        return result;
+      }
       return await this.native.session(device,abort.signal,async protocol=>{
         const firmware=await protocol.firmware(),status=await protocol.status();
         this.lastProbe={device,firmware,status};
         return this.lastProbe;
       });
     }finally{this.probeAbort=null;}
+  }
+
+  enablePopOutBench({device,confirm}){
+    const probe=this.lastPopOutProbe;
+    if(this.closing||this.activeNative||this.probeAbort||this.locked)throw Error('Wait for the current cutter operation to finish.');
+    if(confirm!==true||!this.native?.available||!this.native.sessionPopOut||!isDeviceId(device)||probe?.device!==device||
+      probe.firmware!==POP_OUT_PROFILE.firmware||probe.status!=='unloaded'||Date.now()-probe.time>300000)
+      throw Error('Check the unloaded Portrait 4 V1.05 over the Pop Out USB connection before authorizing this test session.');
+    this.popOutBench={device,firmware:probe.firmware};
+    return {enabled:true};
   }
 
   enableBench({device,confirm}){
@@ -232,25 +248,29 @@ export class Production{
   }
 
   beginNative(id,n,request,job){
-    if(isMatless(job))throw Error(MATLESS_PROTOCOL_PENDING);
-    const {confirm,mode,manualDepth,loadAndCut}=request;
+    const popOut=job.protocol===POP_OUT_PROFILE.id;
+    if(isMatless(job)&&!popOut)throw Error(MATLESS_PROTOCOL_PENDING);
+    const {confirm,mode,manualDepth,loadAndCut,matlessSetup}=request;
     if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
     const trusted=this.preferences?.read().cutter;
-    if(trusted&&(trusted.id!==job.device||trusted.firmware!==job.firmware))
+    if(popOut&&(mode==='cut'||!['scan','trial'].includes(mode)||matlessSetup!==true||
+      this.popOutBench?.device!==job.device||this.popOutBench.firmware!==job.firmware||job.paths.length!==1))
+      throw Error('Use a supervised Pop Out session and confirm the loaded Letter specimen and cutter setup.');
+    if(!popOut&&trusted&&(trusted.id!==job.device||trusted.firmware!==job.firmware))
       throw Error('Reauthorize the saved cutter in Settings after a device or firmware change.');
-    if(mode!=='cut'&&!trusted){
+    if(!popOut&&mode!=='cut'&&!trusted){
       if(!this.native.bench)throw Error('Trial motion requires locally enabling the Portrait 4 bench gate.');
       if(this.benchDevice&&this.benchDevice!==job.device)throw Error('Enable a supervised session for the cutter assigned to this batch.');
     }
-    if(mode!=='scan'&&this.preferences&&!this.native.bench&&!trusted)
+    if(!popOut&&mode!=='scan'&&this.preferences&&!this.native.bench&&!trusted)
       throw Error('Authorize the cutter in Settings before moving the blade.');
-    if(mode!=='scan'&&job.tool.depth!==undefined&&!trusted?.bladeChecked)
+    if(!popOut&&mode!=='scan'&&job.tool.depth!==undefined&&!trusted?.bladeChecked)
       throw Error('Confirm the physical AutoBlade indicator in Calibration before cutting.');
-    if(mode!=='scan'&&job.tool.depth===undefined&&trusted&&manualDepth!==true)
+    if(!popOut&&mode!=='scan'&&job.tool.depth===undefined&&trusted&&manualDepth!==true)
       throw Error('Confirm the manually set blade depth for this saved batch.');
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
-    const qualified=this.nativeQualified(job);
+    const qualified=!popOut&&this.nativeQualified(job);
     if(job.compact&&!qualified)throw Error('Qualify the cutter on a standard-mark trial sheet before using compact registration marks.');
     if(mode==='trial'&&!qualified&&(job.paths.length!==1||job.tool.passes!==1))
       throw Error('Qualify the cutter first with one card and a single-pass trial.');
@@ -262,11 +282,14 @@ export class Production{
       if(!combined&&!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
       if(mode==='trial'&&!qualified&&sheet.state!=='native-registered')
         throw Error('Run a successful registration-only scan on this sheet before the first test cut.');
+      if(popOut&&mode==='trial'&&!this.store.get(`SELECT 1 FROM cut_native_jobs WHERE batch_id=? AND number=? AND device=?
+        AND signature=? AND protocol=? AND mode='scan' AND status='registered' LIMIT 1`,id,n,job.device,job.signature,job.protocol))
+        throw Error('Run a successful native scan on this specimen with the authorized cutter first.');
       if(this.store.get("SELECT 1 FROM cut_sheets WHERE state IN ('native-registering','native-cutting') LIMIT 1"))
         throw Error('Another physical cutter job is active in this library.');
       const result=this.store.run(`INSERT INTO cut_native_jobs(batch_id,number,signature,device,firmware,protocol,
         mode,path_count,status,changed_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,n,job.signature,job.device,
-        job.firmware,PORTRAIT_PROTOCOL,mode,job.paths.length,'registering',at());
+        job.firmware,popOut?job.protocol:PORTRAIT_PROTOCOL,mode,job.paths.length,'registering',at());
       this.store.run("UPDATE cut_sheets SET state='native-registering',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
       if(combined)this.event(id,n,'loaded','Operator confirmed the exact printed sheet before cutting.');
       this.event(id,n,'native-registering',mode);
@@ -284,18 +307,21 @@ export class Production{
     const timer=setTimeout(()=>current.abort.abort(Error('The native cutter job timed out.')),240000);
     current.done=(async()=>{
       try{
-        const result=await this.native.session(job.device,current.abort.signal,async protocol=>{
-          if(!await protocol.register(job,mode==='scan',
+        const execute=async protocol=>{
+          const registered=popOut?await protocol.registerPopOut(job,mode==='scan'):await protocol.register(job,mode==='scan',
             ()=>update('native-registering','registering',`Adjusting AutoBlade to depth ${job.tool.depth}.`),
-            ()=>update('native-registering','registering','Searching for the optical registration marks.')))return 'failed';
+            ()=>update('native-registering','registering','Searching for the optical registration marks.'));
+          if(!registered)return 'failed';
           this.event(id,n,'native-registration-success');
           if(mode==='scan')return 'registered';
           current.abort.signal.throwIfAborted();
           update('native-cutting','cutting','Registration acknowledged. Cutting the saved sheet paths.');
-          const cut=await protocol.cut(job,(index,pass)=>this.store.run('UPDATE cut_native_jobs SET detail=? WHERE id=?',
+          const cut=popOut?await protocol.cutPopOut(job):await protocol.cut(job,(index,pass)=>this.store.run('UPDATE cut_native_jobs SET detail=? WHERE id=?',
             `Controller returned to ready after path ${index}, pass ${pass}.`,attempt));
           return cut.observed?'inspect':'unconfirmed';
-        });
+        };
+        const result=popOut?await this.native.sessionPopOut(job,mode,current.abort.signal,execute):
+          await this.native.session(job.device,current.abort.signal,execute);
         current.abort.signal.throwIfAborted();
         if(result==='registered')update('native-registered','registered','Optical registration acknowledged. No cut was issued.');
         else if(result==='failed')update('inspection-required','registration-failed','Registration failed. Inspect the sheet before retrying.');
@@ -317,12 +343,27 @@ export class Production{
     return this.detail(id);
   }
 
-  measureNative(id,n,{confirm,trimError,notes}){
+  measureNative(id,n,{confirm,trimError,notes,width,height,retained,throughCut,releasedCleanly,safeFeed}){
     if(this.activeNative||confirm!==true)throw Error('Confirm the physical inspection once the cutter stops.');
     this.store.transaction(()=>{
       if(this.sheet(id,n).state!=='native-await-inspection')throw Error('No native cut is awaiting physical inspection.');
-      const job=this.store.get("SELECT id,mode FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
+      const job=this.store.get("SELECT id,mode,protocol FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
       if(!job)throw Error('Native attempt could not be verified.');
+      if(job.protocol===POP_OUT_PROFILE.id){
+        const dimensions=[width,height,trimError],observations={retained,throughCut,releasedCleanly,safeFeed};
+        if(!dimensions.every(value=>Number.isFinite(value)&&value>=0&&value<=300)||width===0||height===0||
+          !Object.values(observations).every(value=>typeof value==='boolean')||typeof notes!=='string'||notes.length>240)
+          throw Error('Record measured dimensions, trim error and a separate retention, cutting and feed observation.');
+        const maxError=Math.max(trimError,Math.abs(width-63),Math.abs(height-88));
+        const passed=maxError<=.250000001&&Object.values(observations).every(Boolean);
+        const detail=JSON.stringify({width,height,trimError,...observations,notes});
+        this.store.run('UPDATE cut_native_jobs SET status=?,measured_error=?,detail=?,changed_at=? WHERE id=?',
+          passed?'bench-measured':'bench-review',maxError,detail,at(),job.id);
+        this.store.run('UPDATE cut_sheets SET state=?,changed_at=? WHERE batch_id=? AND number=?',
+          passed?'completed-operator':'inspection-required',at(),id,n);
+        this.event(id,n,passed?'native-popout-bench-measured':'native-popout-bench-review',detail);
+        return;
+      }
       const trial=job.mode==='trial';
       if(trial&&(!Number.isFinite(trimError)||trimError<0||trimError>.25||
         typeof notes!=='string'||!notes.trim()||notes.length>240))throw Error('Enter the trial trim error (0–0.25 mm) and measurement notes.');

@@ -470,7 +470,9 @@ export async function openCutBatch(form,api,id,scroll=false){
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
-    <p>${batch.matless?'Print at Actual Size. Use Sheet diagnostics to check the saved paths before hardware qualification.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
+    <p>${batch.popOutSpecimen?'Print at Actual Size. Load the Koala Letter specimen without a mat, registration square upper left and right roller at Letter.':
+      batch.matless?'Print at Actual Size. Use Sheet diagnostics to check the saved paths before hardware qualification.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
+    ${batch.popOutSpecimen&&!batch.popOutBench?'<p>Authorize the unloaded cutter in Settings before running this specimen.</p>':''}
     <ol class="cut-queue">${batch.sheets.map(s=>{
       const page=(source,output,side)=>{
         if(!output)return '';
@@ -479,7 +481,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         return ` <a href="${escape(url)}" target="_blank" rel="noopener">${side} PDF (${output})</a>`;
       };
       const button=(action,title)=>`<button type="button" class="button" data-action="cut-sheet"
-        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}">${title}</button>`;
+        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}" ${batch.popOutSpecimen?'data-popout="1"':''}>${title}</button>`;
       const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
         labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
       const productionReady=batch.nativeAvailable&&batch.nativeValidated&&!batch.calibrationKind&&!batch.requiresBladeCheck;
@@ -492,7 +494,9 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${s.printed_front==='submitted'?'<span>Front submitted</span>':''}${s.printed_back==='submitted'?'<span>Reverse submitted</span>':''}
         ${page(s.front,s.front_output,'Front')}${page(s.back,s.back_output,'Back')}
         ${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
-        ${!batch.matless&&s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
+        ${(!batch.matless||batch.popOutSpecimen)&&s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
+        ${batch.popOutBench&&s.state==='ready-to-cut'?button('native-scan','Supervised registration only'):''}
+        ${batch.popOutBench&&s.state==='native-registered'?button('native-trial','Supervised single-card Pop Out cut'):''}
         ${nativeReady?((batch.nativeValidated&&!batch.calibrationKind)?(!batch.requiresBladeCheck?button('native-cut','Scan &amp; Cut'):''):
           button('native-scan','Native registration only')+(!batch.requiresBladeCheck&&batch.calibrationKind!=='registration'?button('native-trial','Native trial cut'):'')):''}
         ${nativeReady&&batch.requiresBladeCheck?'<p>Complete the AutoBlade check in Calibration Center before cutting.</p>':''}
@@ -698,7 +702,19 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           if(!window.confirm('Stop sending commands? The cutter may finish queued movement. Use the machine controls if it must stop.'))return;
         }else if(action==='native-inspect'){
           route=action;
-          if(button.dataset.nativeMode==='cut'){
+          if(button.dataset.popout==='1'){
+            if(!window.confirm('Confirm motion stopped and you physically inspected the specimen.'))return;
+            for(const [field,label] of [['width','Measured card width'],['height','Measured card height'],['trimError','Largest absolute trim error']]){
+              const value=window.prompt(label+' in mm');if(!value?.trim())return;
+              body[field]=Number(value);
+            }
+            const flags=window.prompt('Enter four yes/no answers separated by commas.\n1. Retained during motion\n2. Complete clean cut\n3. Released cleanly\n4. Safe feed and cutting channel');
+            if(!flags)return;
+            const observations=flags.toLowerCase().split(',').map(value=>value.trim());
+            if(observations.length!==4||observations.some(value=>!['yes','no'].includes(value)))throw Error('Enter four explicit yes/no observations.');
+            for(const [index,key] of ['retained','throughCut','releasedCleanly','safeFeed'].entries())body[key]=observations[index]==='yes';
+            body.notes=window.prompt('Observations, including rounded corners and the cutting channel')??'';
+          }else if(button.dataset.nativeMode==='cut'){
             if(!window.confirm('Confirm you inspected this sheet and all cuts are complete.'))return;
           }else{
             const error=window.prompt('Measure the largest absolute trim error in mm. Enter a value from 0 to 0.25 only if every cut is complete.');
@@ -711,7 +727,11 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           body.mode=action.slice(7);
           const instruction=body.mode==='scan'?'Remove the blade before the first registration-only bench check.':
             'Verify the fitted blade and saved tool settings. If this saved sheet uses manual depth, confirm you set it on the blade.';
-          if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded and oriented on the mat. Clear the cutter's travel area. ${instruction}`))return;
+          const popOut=button.dataset.popout==='1';
+          const setup=popOut?(body.mode==='scan'?'Remove the blade for registration only.':
+            'Fit the AutoBlade in slot 1. The cutter will re-scan and use depth 5, force 20, speed 3 and one pass.') :instruction;
+          if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded ${popOut?'without a mat, with its black square upper left and the right pinch roller at Letter':'and oriented on the mat'}. Clear the travel area. ${setup}`))return;
+          body.matlessSetup=popOut;
           body.manualDepth=body.mode!=='scan';
           body.loadAndCut=body.mode==='cut';
         }

@@ -76,6 +76,7 @@ export class ProductionSettingsPage {
         <details${this.popOutProbe?' open':''}><summary>Diagnostics</summary>
           <button class="text-button" data-config-action="check-popout">Check Pop Out USB connection</button>
           ${this.popOutProbe?`<p role="status">${escape(this.popOutProbe.firmware)} · ${escape(this.popOutProbe.status)}</p>`:''}
+          ${this.popOutProbe?.status==='unloaded'?'<button class="text-button" data-config-action="enable-popout">Authorize supervised Pop Out tests</button>':''}
           <button class="text-button" data-config-action="diagnostics">Download recent device diagnostics</button>
         </details>
       </section>
@@ -129,7 +130,7 @@ export class ProductionSettingsPage {
       <div class="production-settings-grid">
       <section class="compact-panel"><h2>Prepare a test</h2><p>Start with ordinary paper. Test the glossy profile separately before production.</p>
         ${control('test_kind','Test',[['scale','Printer scale'],['registration','Optical registration only'],['single','Single-card cut'],
-          ['layout','Multiple-card cut'],['duplex','Double-sided alignment'],['maximum','Maximum capacity']],'scale')}
+          ['layout','Multiple-card cut'],['duplex','Double-sided alignment'],['maximum','Maximum capacity'],['popout-specimen','Supervised Pop Out specimen']],'scale')}
         ${control('test_material','Test material',profiles,s.calibrationMaterial)}
         ${control('test_capacity','Multiple-card layout',[['6','Six'],['7','Seven'],['8','Eight'],['9','Nine'],['custom','Custom']],'6')}
         ${input('test_custom','Custom positions per sheet','6','type="number" min="1" max="9"')}
@@ -162,6 +163,7 @@ export class ProductionSettingsPage {
     }
     const {plan,pages}=artifact,first=pages[0],proof=artifact.kind==='scale'||artifact.kind==='duplex';
     const matless=plan.media_handling==='matless-popout';
+    const popOut=artifact.kind==='popout-specimen';
     const native=!matless&&plan.settings.native;
     const observations=[['','Unmeasured'],['yes','Yes'],['no','No']];
     const measure=artifact.kind==='scale'?['width','height']:artifact.kind==='duplex'?['alignment']:
@@ -169,6 +171,7 @@ export class ProductionSettingsPage {
     out.innerHTML=`<section class="compact-panel calibration-artifact"><h2>${escape(artifact.label)}</h2>
       <p>${artifact.kind==='scale'?'Measure both edges of the 100 × 100 mm square.':
         artifact.kind==='duplex'?'Compare the crosshairs on both sides after manual feeding.':
+        popOut?'Print this single-card Koala Letter specimen at Actual Size. Authorize the unloaded cutter in Settings first. Run registration only with the blade removed.':
         matless?'Matless Letter proof. Native motion requires registration and retention qualification.':
         artifact.kind==='registration'?'Load the square mark at the upper left and run registration without the blade.':
         `Measure the cut edges against ${plan.card_width??plan.settings.card_width} × ${plan.card_height??plan.settings.card_height} mm. The trim target is 0.25 mm.`}</p>
@@ -176,7 +179,7 @@ export class ProductionSettingsPage {
         <button class="text-button" data-config-action="preview-test" data-url="${escape(p.view_url)}">Preview ${i?'reverse':'front'}</button>
         <a href="${escape(p.view_url)}" target="_blank" rel="noopener">Open PDF</a><a href="${escape(p.download_url)}">Download PDF</a></div>`).join('')}</div>
       <iframe title="Calibration test preview" src="${escape(first.view_url)}#toolbar=0"></iframe>
-      ${!proof&&native?'<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button><div data-calibration-queue></div>':''}
+      ${!proof&&(native||popOut)?'<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button><div data-calibration-queue></div>':''}
       <h3>Record this attempt</h3><div class="print-settings-grid">${measure.map(field=>input('measurement_'+field,
         ({width:'Measured width',height:'Measured height',trim:'Largest trim error',alignment:'Alignment error'})[field]+' · mm','','type="number" min="0" step=".01"')).join('')}
       ${!proof?control('registered','Registration',[['','Unmeasured'],['yes','Successful'],['no','Failed']],''):''}
@@ -209,6 +212,10 @@ export class ProductionSettingsPage {
         const {devices}=await settingsApi(this.api,'popout-devices');
         if(devices.length!==1)throw new Error('Connect exactly one Portrait 4 by USB for this check.');
         this.popOutProbe=await settingsApi(this.api,'popout-probe',{device:devices[0].id});this.render();
+      }else if(action==='enable-popout'){
+        if(!window.confirm('Authorize this unloaded Portrait 4 for supervised tests during this Card Studio session? Each physical step requires separate confirmation.'))return;
+        await settingsApi(this.api,'popout-bench',{device:this.popOutProbe.device,confirm:true});
+        this.toast('Supervised Pop Out tests enabled. Open the specimen in Calibration Center.');
       }else if(action==='trust'){
         if(!window.confirm('Authorize this Portrait 4 for future local jobs? Cutter motion will still require your confirmation.'))return;
         this.settings=await settingsApi(this.api,'trust',{device:this.probed.device,confirm:true});this.render();

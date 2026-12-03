@@ -3,7 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {compilePopOutPaths} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -76,6 +76,12 @@ function settingsOf(s){
   return config;
 }
 
+function specimenMarks(){
+  const {left,top,right:far,bottom:feed,square,arm,stroke}=POP_OUT_PROFILE.marks,half=stroke/2;
+  return [rect(left,top,square,square),rect(far-arm+half,top-half,arm,stroke),
+    rect(far-half,top-half,stroke,arm),rect(left-half,feed-arm+half,stroke,arm),rect(left-half,feed-half,arm,stroke)];
+}
+
 function sheetGeometry(config){
   const proof=isMatless(config)?MATLESS_LETTER_PROOF:null;
   const [mw,mh]=proof?[proof.width,proof.height]:PAPERS[config.paper],{inset:i,landscape,edge_margins:m}=config;
@@ -84,6 +90,15 @@ function sheetGeometry(config){
   const toPage=r=>landscape?rect(mh-bottom(r),r.x,r.h,r.w):r;
   const toMat=r=>landscape?rect(r.y,mh-right(r),r.h,r.w):r;
   const printable=rect(m.left,m.top,width-m.left-m.right,height-m.top-m.bottom);
+  if(config.pop_out_specimen){
+    const {left,top,right:far,bottom:feed,square,arm,stroke}=POP_OUT_PROFILE.marks,pad=4;
+    const marks=specimenMarks();
+    if(marks.some(mark=>!inside(mark,printable)))throw Error('The captured-profile specimen marks exceed the saved printer margins.');
+    return {width,height,printable,cuttable:rect(left,top,far-left,feed-top),marks,
+      exclusions:[rect(left,top,arm,arm),rect(far-arm,top,arm,arm),rect(left,feed-arm,arm,arm)].map(zone=>grow(zone,pad)),
+      toMat,proof,registration:{id:POP_OUT_PROFILE.id,left,top,square,arm,stroke,clearance:pad,
+        sheet_width:mw,sheet_height:mh,span_x:round(far-left),span_y:round(feed-top),page_to_sheet:[1,0,0,1,0,0],side:'first'}};
+  }
   const {left:reserveLeft,right:reserveRight,leading,trailing}=proof?.reserve??{left:0,right:0,leading:0,trailing:0};
   const x=Math.max(i,reserveLeft),y=Math.max(i,leading);
   const cuttable=toPage(rect(x,y,mw-x-Math.max(i,reserveRight),mh-y-Math.max(i,trailing)));
@@ -335,6 +350,21 @@ export function checkPopOutSheetPaths(plan,number){
   return {paths:points.length,packetCount:packets.length};
 }
 
+export function makePopOutSpecimenJob(plan,number,device){
+  const reg=plan.settings.registration,definition=POP_OUT_PROFILE.specimen;
+  const sheet=plan.sheets[0],trim=sheet?.sheet_trims?.[0];
+  if(!isMatless(plan)||plan.diagnostic!=='popout-specimen'||plan.paper!=='Letter'||plan.landscape||
+    plan.count!==1||plan.capacity!==1||plan.sheets.length!==1||number!==1||sheet?.back!==null||
+    plan.pages.length!==1||fingerprint(plan.pages[0].marks)!==fingerprint(specimenMarks())||
+    !isDeviceId(device)||reg.id!==POP_OUT_PROFILE.id||reg.left!==POP_OUT_PROFILE.marks.left||
+    reg.top!==POP_OUT_PROFILE.marks.top||reg.span_x!==POP_OUT_PROFILE.span[1]/20||reg.span_y!==POP_OUT_PROFILE.span[0]/20||
+    sheet.sheet_trims.length!==1||!trim||['x','y','w','h'].some(key=>trim[key]!==definition[key])||plan.radius!==definition.radius)
+    throw Error('This operation requires the exact saved single-card Pop Out calibration specimen.');
+  return {device,firmware:POP_OUT_PROFILE.firmware,protocol:POP_OUT_PROFILE.id,profile:POP_OUT_PROFILE.id,
+    media_handling:MATLESS_POP_OUT,signature:plan.signature,tool:POP_OUT_PROFILE.tool,
+    paths:[cutPolyline(trim,plan.radius).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)])]};
+}
+
 function findLayout(base,input,selection,target,records,allowAlternative){
   const optimize=input.cut_registration==='auto';
   const choices=[];
@@ -381,8 +411,13 @@ function findLayout(base,input,selection,target,records,allowAlternative){
     maximumValidated:Math.max(0,...choices.filter(x=>x.qualified).map(x=>x.capacity))||null};
 }
 
-export function planCut(input,entries,records=[],{allowAlternative=false}={}){
+export function planCut(input,entries,records=[],{allowAlternative=false,popOutSpecimen=false}={}){
   const base=settingsOf(input);
+  if(popOutSpecimen){
+    if(!isMatless(base)||base.paper!=='Letter'||base.landscape||base.face_mode!=='fronts')
+      throw Error('Prepare the Pop Out specimen on single-sided portrait Letter cardstock.');
+    base.pop_out_specimen=true;
+  }
   const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
   const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
   const count=printCount(entries,base),limit=base.face_mode==='separate'?2000:1000;
