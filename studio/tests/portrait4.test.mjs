@@ -118,7 +118,7 @@ test('AutoBlade bench serializes a slot-one depth command after a recognized too
   const setup=[readVersion,status('0'),['\x1b\x04',[]],readVersion,start.at(-1),status('0')];
   const tool=value=>['\x1b\x15',[value+end]];
   const depth=['TF5,1'+end,[]];
-  const success=transcript([...setup,tool('2,0'),depth,status('1'),status('0')]);
+  const success=transcript([...setup,tool(' 2, 0'),depth,status('1'),status('0')]);
   assert.deepEqual(await success.protocol.checkBlade(job),{commandedDepth:5,depthReadback:false});
   success.together();
   const wrongTool=transcript([...setup,tool('0')]);

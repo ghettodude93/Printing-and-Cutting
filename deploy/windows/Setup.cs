@@ -22,6 +22,8 @@ internal static class Setup
         smoke=Array.IndexOf(args,"--smoke-install")>=0;
         try
         {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
             if(!Environment.Is64BitOperatingSystem)throw new InvalidOperationException("Card Studio requires Windows x64.");
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             installRoot=smoke?TestPath("CARD_STUDIO_SETUP_TEST_ROOT"):
@@ -140,7 +142,7 @@ internal static class Setup
                 SetCurrent(app,previous);
                 return app;
             }
-            string temporary=Path.Combine(versions,"setup-"+Guid.NewGuid().ToString("N"));
+            string temporary=Path.Combine(installRoot,".setup-"+Guid.NewGuid().ToString("N").Substring(0,12));
             Directory.CreateDirectory(temporary);
             try
             {
@@ -180,9 +182,9 @@ internal static class Setup
             }
             finally
             {
-                // The temporary directory name is generated locally under versions.
+                // The temporary directory name is generated locally under the installation root.
                 if(Directory.Exists(temporary)&&Path.GetFullPath(temporary).StartsWith(
-                    Path.GetFullPath(versions)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&
+                    Path.GetFullPath(installRoot).TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&
                     (File.GetAttributes(temporary)&FileAttributes.ReparsePoint)==0)
                     Directory.Delete(temporary,true);
             }

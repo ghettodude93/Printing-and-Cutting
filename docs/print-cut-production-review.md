@@ -2,7 +2,7 @@
 
 ## Hardware evidence
 
-Windows detected the Epson ET-2900 network queue and its Epson driver. Read-only driver capture returned an 8,192-byte DEVMODE without sending a print job. The USBPRINT helper queried the connected Portrait 4 and returned `Portrait 4 V1.05` with `unloaded` status. The operator reported successful tape-free registration and full cuts through Koala glossy cardstock using official Silhouette Studio. The operator also reported that Card Studio printed a scale page, with dimensions still unmeasured. Card Studio’s native AutoBlade, optical registration, glossy cutting and integrated Epson output still require physical verification.
+Windows detected the Epson ET-2900 network queue and its Epson driver. Read-only driver capture returned an 8,192-byte DEVMODE without sending a print job. The USBPRINT helper queried the connected Portrait 4 and returned `Portrait 4 V1.05`, `unloaded` status and the AutoBlade tool response ` 2, 0` terminated with ETX. The tool response, including the whitespace, is covered by the protocol fixture. The operator reported successful tape-free registration and full cuts through Koala glossy cardstock using official Silhouette Studio. The operator also reported that Card Studio printed a scale page, with dimensions still unmeasured. Card Studio’s physical AutoBlade adjustment, optical registration, glossy cutting and integrated Epson output still require physical verification.
 
 ## What changed
 

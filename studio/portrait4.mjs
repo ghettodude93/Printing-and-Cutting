@@ -183,7 +183,7 @@ export class PortraitProtocol{
     if(await this.status()!=='ready')throw Error('Load the mat and check that the cutter is ready for blade adjustment.');
     await this.#write(queryTool);
     const tool=(await this.#reply(this.replyMs)).trim();
-    if(!/^2(?:,0)?$/.test(tool))throw Error('The cutter did not identify an AutoBlade in the first carriage.');
+    if(!/^2(?: *, *0)?$/.test(tool))throw Error('The cutter did not identify an AutoBlade in the first carriage.');
     await this.#write(frame(`TF${depth},1`));
     if(!await this.waitReady(true))throw Error('The cutter did not report blade adjustment movement. Check the depth indicator before proceeding.');
     return {commandedDepth:depth,depthReadback:false};
