@@ -120,7 +120,9 @@ export class Production{
   detail(id){
     const {scope,validation,...batch}=this.batch(id);
     return {...batch,validation:validation?JSON.parse(validation).kind:null,nativeBench:this.native?.bench===true,
+      nativeAvailable:this.native?.available===true,
       sheets:this.store.all(`SELECT s.number,s.front,s.back,s.front_output,s.back_output,s.state,s.changed_at,s.sim_status,
+        (SELECT j.mode FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_mode,
         (SELECT j.detail FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_detail
         FROM cut_sheets s WHERE batch_id=? ORDER BY number`,id)};
   }
@@ -193,9 +195,12 @@ export class Production{
 
   beginNative(id,n,request,job){
     const {confirm,mode}=request;
-    if(this.closing||!this.native?.bench)throw Error('Physical motion requires locally enabling the Portrait 4 bench gate.');
-    if(this.benchDevice&&this.benchDevice!==job.device)throw Error('Enable a supervised session for the cutter assigned to this batch.');
+    if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
+    if(mode!=='cut'){
+      if(!this.native.bench)throw Error('Trial motion requires locally enabling the Portrait 4 bench gate.');
+      if(this.benchDevice&&this.benchDevice!==job.device)throw Error('Enable a supervised session for the cutter assigned to this batch.');
+    }
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
     const qualified=this.nativeQualified(job);
     if(job.compact&&!qualified)throw Error('Qualify the cutter on a standard-mark trial sheet before using compact registration marks.');
@@ -261,15 +266,19 @@ export class Production{
   }
 
   measureNative(id,n,{confirm,trimError,notes}){
-    if(this.activeNative||confirm!==true||!Number.isFinite(trimError)||trimError<0||trimError>.25||
-      typeof notes!=='string'||!notes.trim()||notes.length>240)throw Error('Confirm inspection and enter the measured trim error (0–0.25 mm) and notes.');
+    if(this.activeNative||confirm!==true)throw Error('Confirm the physical inspection once the cutter stops.');
     this.store.transaction(()=>{
       if(this.sheet(id,n).state!=='native-await-inspection')throw Error('No native cut is awaiting physical inspection.');
-      const job=this.store.get("SELECT id FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
+      const job=this.store.get("SELECT id,mode FROM cut_native_jobs WHERE batch_id=? AND number=? AND status='await-inspection' ORDER BY id DESC LIMIT 1",id,n);
       if(!job)throw Error('Native attempt could not be verified.');
-      this.store.run("UPDATE cut_native_jobs SET status='measured',measured_error=?,detail=?,changed_at=? WHERE id=?",trimError,notes.trim(),at(),job.id);
+      const trial=job.mode==='trial';
+      if(trial&&(!Number.isFinite(trimError)||trimError<0||trimError>.25||
+        typeof notes!=='string'||!notes.trim()||notes.length>240))throw Error('Enter the trial trim error (0–0.25 mm) and measurement notes.');
+      const detail=trial?notes.trim():'Operator inspected the completed production cut.';
+      this.store.run('UPDATE cut_native_jobs SET status=?,measured_error=?,detail=?,changed_at=? WHERE id=?',
+        trial?'measured':'inspected',trial?trimError:null,detail,at(),job.id);
       this.store.run("UPDATE cut_sheets SET state='completed-operator',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
-      this.event(id,n,'native-inspection-measured',notes.trim());
+      this.event(id,n,trial?'native-inspection-measured':'native-inspection-confirmed',detail);
     },{immediate:true});
     return this.detail(id);
   }

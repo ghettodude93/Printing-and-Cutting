@@ -102,6 +102,17 @@ test('registration-only is source-framed and never authorizes cutting even on ac
   assert.equal(link.writes.some(line=>line.includes('FX')||line.includes('TF')),false);
 });
 
+test('compact registration uses supported length and thickness with paper-specific Portrait offsets',async()=>{
+  const job=jobFor(fixture({cut_inset:10,cut_arm:10}));
+  assert.equal(job.compact,true);
+  assert.deepEqual(job.span,[5188,3918]);
+  assert.deepEqual(jobFor(fixture({paper:'A4',cut_inset:10,cut_arm:10})).span,[5540,3800]);
+  const link=transcript([...start,status('0'),[framed('TB50,0|TB99|TB52,2|TB51,200|TB53,10|TB55,1'),[]],
+    [framed('TB123,5188,3918,0,-600'),['    0'+end]]]);
+  assert.equal(await link.protocol.register(job,true),true);
+  link.together();
+});
+
 test('registration distinguishes padded acknowledgement, bad marks, bare idle and unexpected extra framing',async()=>{
   const job=jobFor(fixture());
   for(const [replies,match] of [
@@ -156,9 +167,9 @@ test('native queue claims, bench gates, measured qualification, validated layout
     },cut:async()=>{count++;return {observed:true};}});
   }};
   const p=new Production(store,driver),plan=fixture(),job=jobFor(plan);
-  function ready(){
+  function ready(batchPlan=plan){
     const id=randomUUID();
-    p.register(id,'Trial',{kind:'fixture'},plan,'fixture-hash');
+    p.register(id,'Trial',{kind:'fixture'},batchPlan,'fixture-hash');
     p.change(id,1,{action:'printed',confirm:true});
     p.change(id,1,{action:'loaded',confirm:true});
     return id;
@@ -171,6 +182,9 @@ test('native queue claims, bench gates, measured qualification, validated layout
   const evidence={physical:true,without_tape:true,trials:3,trim_error:.2,alignment_error:.2,notes:'Measured three distinct results'};
   try{
     const first=ready(),second=ready();
+    const compactPlan=fixture({cut_inset:10,cut_arm:10}),compact=jobFor(compactPlan),compactBatch=ready(compactPlan);
+    assert.throws(()=>p.beginNative(compactBatch,1,{mode:'scan',confirm:true},compact),/standard-mark trial/);
+    assert.throws(()=>p.beginNative(first,1,{mode:'cut',confirm:true},job),/exact layout/);
     assert.throws(()=>p.beginNative(first,1,{mode:'trial',confirm:true},job),/registration-only/);
     driver.bench=false;
     assert.throws(()=>p.beginNative(first,1,{mode:'scan',confirm:true},job),/bench gate/);
@@ -193,6 +207,11 @@ test('native queue claims, bench gates, measured qualification, validated layout
       measure(id);
     }
     assert.equal(p.saveValidation(plan,evidence).native,true);
+    assert.throws(()=>p.beginNative(compactBatch,1,{mode:'cut',confirm:true},compact),/exact layout/);
+    driver.bench=false;
+    const production=ready();
+    assert.equal((await native(production,'cut')).state,'native-await-inspection');
+    assert.equal(p.measureNative(production,1,{confirm:true}).sheets[0].state,'completed-operator');
     const cancelled=ready();
     defer=true;
     p.beginNative(cancelled,1,{mode:'cut',confirm:true},job);
@@ -201,7 +220,7 @@ test('native queue claims, bench gates, measured qualification, validated layout
     p.cancelNative(cancelled,1,true);
     await running;
     assert.equal(p.detail(cancelled).sheets[0].state,'inspection-required');
-    assert.equal(count,3);
+    assert.equal(count,4);
     store.run("UPDATE cut_sheets SET state='native-cutting' WHERE batch_id=?",second);
     p.recover();
     assert.equal(p.detail(second).sheets[0].state,'inspection-required');

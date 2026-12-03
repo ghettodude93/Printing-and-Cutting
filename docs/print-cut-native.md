@@ -1,5 +1,7 @@
 # Portrait 4 setup and native bench validation
 
+The Phase 3 wizard can enable a supervised local session and supports separately qualified Compact marks. See [the current installer and calibration workflow](print-cut-phase3.md).
+
 Use a Windows 11 x64 Card Studio checkout with Node.js 22.13 or later, Python 3.11 x64 and the existing Epson and Silhouette Windows drivers. Close Silhouette Studio before opening the cutter's USB interface. The launcher starts Card Studio and its USB helper as needed. The helper has no separate user interface.
 
 ## Install or upgrade

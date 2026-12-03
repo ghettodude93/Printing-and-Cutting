@@ -59,6 +59,15 @@ try{
   await page.locator('[name=cut_layout]').selectOption('6');
   await page.getByText('6 per full sheet',{exact:false}).waitFor();
   await page.locator('#print-preview svg image').first().waitFor();
+  const aligned=await page.locator('#print-preview svg image').evaluateAll(images=>images.every(image=>{
+    const trim=image.nextElementSibling.getBBox(),art=image.getBBox(),transform=image.transform.baseVal.consolidate().matrix;
+    const corners=[[art.x,art.y],[art.x+art.width,art.y],[art.x,art.y+art.height],[art.x+art.width,art.y+art.height]]
+      .map(([x,y])=>new DOMPoint(x,y).matrixTransform(transform));
+    const xs=corners.map(p=>p.x),ys=corners.map(p=>p.y);
+    return [[Math.min(...xs),trim.x],[Math.max(...xs),trim.x+trim.width],
+      [Math.min(...ys),trim.y],[Math.max(...ys),trim.y+trim.height]].every(([a,b])=>Math.abs(a-b)<.0001);
+  }));
+  assert.equal(aligned,true);
   if(process.env.CARD_STUDIO_SCREENSHOT)await page.screenshot({path:process.env.CARD_STUDIO_SCREENSHOT});
   await page.locator('#print-form [type=submit]').click();
   await page.getByText('Sheet 1',{exact:true}).waitFor();
@@ -98,6 +107,10 @@ try{
   await page.getByRole('button',{name:'Record measured cut',exact:true}).click();
   await page.getByText(/cut complete \(operator confirmed\)/).waitFor();
   assert.equal(cutRequests,1);
+  await page.getByRole('button',{name:'Next',exact:true}).click();
+  await page.getByRole('button',{name:'Return to my chosen layout'}).click();
+  assert.equal(await page.locator('[name=cut_layout]').inputValue(),'auto');
+  assert.equal(await page.locator('[name=page_range]').inputValue(),'');
   assert.deepEqual(browserErrors,[]);
   console.log('Print & Cut Edge workflow passed, including native queue controls against a protocol fixture.');
 }finally{

@@ -1,5 +1,7 @@
 # Card Studio Print & Cut
 
+For the Phase 3 installer, simplified workflow and guided setup, see [Card Studio Phase 3](print-cut-phase3.md).
+
 Find **Production mode** in **Print & Export → Print PDF** from a deck, selection, historical card version, or Print Studio tray. **Standard Printing** is the fresh-installation default. The browser can remember the mode and multiple named calibration presets. The Card Studio library stores validation records, print exports and production batches.
 
 This build exports registration test sheets and matching paths, tracks physical sheets, and runs a Windows USBPRINT transport for the Portrait 4. Native motion is disabled by default. Follow the [native hardware bench guide](print-cut-native.md) to qualify a cutter and stock before native production. Printing uses the existing PDF and Windows driver dialogs.

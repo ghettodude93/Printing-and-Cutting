@@ -34,6 +34,7 @@ export function cutOptions(){
         <p>Use the Epson driver for your paper and quality. Select Actual Size / 100% when printing.</p>
         <button type="button" class="button" data-action="cut-printers">Find Windows print queues</button>
         <label data-cut-printer-select hidden>Print queue<select data-cut-printers></select></label>
+        <div data-cut-setup-fields="printer"></div>
         <p data-cut-printer-status role="status"></p>
       </div>
       <div data-cut-step-panel="1" hidden>
@@ -49,20 +50,23 @@ export function cutOptions(){
         <p>Select your paper and confirm the stock. Print the scale page at Actual Size and measure the 100 × 100 mm square.</p>
         ${select('cut_paper','Paper',[['Letter','US Letter'],['A4','A4']])}
         ${field('cut_material','Material','Koala double-sided glossy inkjet cardstock')}
+        <div data-cut-setup-fields="media"></div>
         <button type="button" class="button" data-action="cut-scale">Prepare scale test</button>
         <button type="button" class="button" data-action="cut-duplex-test">Prepare double-sided alignment test</button>
       </div>
       <div data-cut-step-panel="3" hidden>
         <strong>Run a supervised test sheet</strong>
-        <p>Start with one card and Standard marks. Load the sheet with the square mark at the upper left of the mat. Check registration before making a trial cut.</p>
+        <p>Start with one card and Standard marks. Load the sheet with the square mark at the upper left of the mat. Check registration before making a trial cut. Start with the conservative force and speed, then adjust for clean cuts without cutting the mat.</p>
+        <div data-cut-setup-fields="tool"></div>
         <button type="button" class="button" data-action="cut-setup-trial">Set up one-card trial</button>
         <button type="button" class="button" data-action="cut-bench-enable">Enable supervised trials on this computer</button>
         <p data-cut-bench-status role="status"></p>
       </div>
       <div data-cut-step-panel="4" hidden>
         <strong>Record the measurements and save</strong>
-        <p>After the one-card check, run at least three full sheets for each layout. Verify registration, edge trims and both sides if printing double-sided.</p>
-        <button type="button" class="button" data-action="cut-setup-measure">Open measurements and saved profile</button>
+        <p>After the one-card check, switch back to your chosen layout and run at least three full sheets. Measure the edge trims and both sides if printing double-sided.</p>
+        <button type="button" class="button" data-action="cut-setup-restore" hidden>Return to my chosen layout</button>
+        <div data-cut-setup-fields="measurements"></div>
       </div>
       <div class="cut-step-nav">
         <button type="button" class="text-button" data-action="cut-setup-back" hidden>Back</button>
@@ -131,7 +135,7 @@ export function cutOptions(){
         ${numeric('cut_native_speed','Native speed',4,1,10,1)}
         ${numeric('cut_native_passes','Native passes',1,1,2,1)}
       </div>
-      <div class="print-settings-grid">
+      <div class="print-settings-grid" data-cut-results>
         ${numeric('cut_trials','Consecutive successful physical sheets',3,3,100,1)}
         ${numeric('cut_trim_error','Largest trim error · mm',.25,0,.25)}
         ${numeric('cut_alignment_error','Largest alignment error · mm',.25,0,.25)}
@@ -153,7 +157,27 @@ export function initializeCutForm(form){
     const anchor=document.createComment('print control '+name);
     label.before(anchor);locations.set(name,{label,anchor});
   }
-  formState.set(form,{active:'standard',standard:null,cut:null,locations,step:0,zoom:0});
+  formState.set(form,{active:'standard',standard:null,cut:null,locations,step:0,zoom:0,
+    standardSubmit:form.querySelector('button[type=submit]')?.innerHTML});
+  const setup=form.querySelector('[data-cut-setup]');
+  const setupFields=Object.entries({
+    printer:['cut_printer_settings'],
+    media:['cut_sku'],
+    tool:['cut_mat','cut_tool','cut_tool_settings','[data-native-tool]'],
+    measurements:['cut_profile_name','cut_calibration_ref','[data-cut-results]','cut_physical',
+      '[data-action=cut-validate]','[data-action=cut-save-profile]']
+  }).flatMap(([step,fields])=>fields.map(field=>{
+    const control=form.elements[field]?.closest('label')??form.querySelector(field.startsWith('[')?field:'[name="'+field+'"]');
+    const anchor=document.createComment('setup field '+field);
+    control.before(anchor);
+    return {control,anchor,slot:setup.querySelector('[data-cut-setup-fields="'+step+'"]')};
+  }));
+  setup.addEventListener('toggle',()=>{
+    for(const {control,anchor,slot} of setupFields){
+      if(setup.open)slot.append(control);
+      else anchor.after(control);
+    }
+  });
   const {active}=profiles();
   renderProfileNames(form,active);
   if(active)loadProfile(form,active);
@@ -282,12 +306,12 @@ function resetProfile(form){
 }
 
 export function cutPending(form,message='Checking available layouts…'){
+  const state=formState.get(form);
   if(form.elements.production_mode.value!=='cut'){
     const action=form.querySelector('button[type=submit]');
-    if(action){action.disabled=false;action.textContent='Prepare print files';}
+    if(action){action.disabled=false;if(state?.standardSubmit)action.innerHTML=state.standardSubmit;}
     return;
   }
-  const state=formState.get(form);
   if(!state)return;
   state.request=null;
   const action=form.querySelector('button[type=submit]');
@@ -410,10 +434,11 @@ export async function openCutBatch(form,api,id,scroll=false){
         return ` <a href="${escape(url)}" target="_blank" rel="noopener">${side} PDF (${output})</a>`;
       };
       const button=(action,title)=>`<button type="button" class="button" data-action="cut-sheet"
-        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}">${title}</button>`;
+        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}">${title}</button>`;
       const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
         labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
-      const nativeReady=batch.nativeBench&&batch.nativeConfigured&&['ready-to-cut','native-registered'].includes(s.state);
+      const nativeReady=batch.nativeAvailable&&batch.nativeConfigured&&(batch.nativeValidated||batch.nativeBench)&&
+        ['ready-to-cut','native-registered'].includes(s.state);
       return `<li><details ${s.number===focusSheet?'open':''}><summary><strong>Sheet ${s.number}</strong> · ${status}</summary>
         <div class="cut-sheet-actions">${page(s.front,s.front_output,'Print front')}${page(s.back,s.back_output,'Print back')}
         ${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
@@ -421,7 +446,8 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${nativeReady?(batch.nativeValidated?button('native-cut','Scan &amp; Cut'):
           button('native-scan','Native registration only')+button('native-trial','Native trial cut')):''}
         ${['native-registering','native-cutting'].includes(s.state)?button('native-cancel','Stop sending cutter commands'):''}
-        ${s.state==='native-await-inspection'?button('native-inspect','Record measured cut')+button('uncertain','Mark physical result uncertain'):''}
+        ${s.state==='native-await-inspection'?button('native-inspect',s.native_mode==='cut'?'Confirm cut and continue':'Record measured cut')+
+          button('uncertain','Mark physical result uncertain'):''}
         ${['export-ready','printed-confirmed','ready-to-cut','native-registered','skipped','inspection-required'].includes(s.state)?button('reprint','Reprint original PDF'):''}
         ${['export-ready','printed-confirmed','ready-to-cut','reprinted'].includes(s.state)?button('skip','Skip sheet'):''}
         </div>
@@ -473,12 +499,16 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
     case 'cut-setup-back':
     case 'cut-setup-next':
       wizardStep(form,formState.get(form).step+(button.dataset.action.endsWith('next')?1:-1));break;
-    case 'cut-setup-measure':
-      form.querySelector('[data-cut-advanced]').open=true;
-      form.querySelector('[data-cut-measurements]').open=true;
-      form.querySelector('[data-cut-measurements]').scrollIntoView({block:'nearest'});break;
+    case 'cut-setup-restore':{
+      const state=formState.get(form);
+      for(const [name,value] of Object.entries(state.beforeTrial??{}))form.elements[name].value=value;
+      state.beforeTrial=null;button.hidden=true;syncCutForm(form);await refresh();break;
+    }
     case 'cut-setup-trial':{
-      const e=form.elements;
+      const e=form.elements,state=formState.get(form);
+      state.beforeTrial??=Object.fromEntries(['cut_layout','cut_capacity','cut_positions','cut_registration','cut_inset',
+        'cut_arm','cut_stroke','cut_native_passes','page_range','face_mode','cut_sides'].map(name=>[name,e[name].value]));
+      form.querySelector('[data-action=cut-setup-restore]').hidden=false;
       e.cut_layout.value='custom';e.cut_capacity.value='1';e.cut_positions.value='';
       e.cut_registration.value='manual';e.cut_inset.value='15.9';e.cut_arm.value='20';e.cut_stroke.value='.5';e.cut_native_passes.value='1';
       e.page_range.value='1';e.face_mode.value='fronts';e.cut_sides.value='fronts';
@@ -536,6 +566,7 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
       const {firmware,status}=await api('/api/production/probe',{method:'POST',body:{device}});
       form.elements.cut_cutter.value=device;
       form.elements.cut_firmware.value=firmware;
+      if(!form.elements.cut_driver.value)form.elements.cut_driver.value='Windows USBPRINT (version unrecorded)';
       form.elements.cut_native.checked=true;
       syncCutForm(form);
       form.querySelector('[data-cut-device]').textContent=firmware+' · '+status;
@@ -560,11 +591,15 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           if(!window.confirm('Stop sending commands? The cutter may finish queued movement. Use the machine controls if it must stop.'))return;
         }else if(action==='native-inspect'){
           route=action;
-          const error=window.prompt('Measure the largest absolute trim error in mm. Enter a value from 0 to 0.25 only if every cut is complete.');
-          if(!error?.trim())return;
-          const notes=window.prompt('Record measured dimensions and any alignment observations.');
-          if(!notes?.trim())return;
-          body={...body,trimError:Number(error),notes};
+          if(button.dataset.nativeMode==='cut'){
+            if(!window.confirm('Confirm you inspected this sheet and all cuts are complete.'))return;
+          }else{
+            const error=window.prompt('Measure the largest absolute trim error in mm. Enter a value from 0 to 0.25 only if every cut is complete.');
+            if(!error?.trim())return;
+            const notes=window.prompt('Record measured dimensions and any alignment observations.');
+            if(!notes?.trim())return;
+            body={...body,trimError:Number(error),notes};
+          }
         }else{
           body.mode=action.slice(7);
           const instruction=body.mode==='scan'?'Remove the blade before the first registration-only bench check.':

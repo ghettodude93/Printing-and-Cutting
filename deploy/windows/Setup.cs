@@ -160,7 +160,10 @@ internal static class Setup
             finally
             {
                 // The temporary directory name is generated locally under versions.
-                if(Directory.Exists(temporary))Directory.Delete(temporary,true);
+                if(Directory.Exists(temporary)&&Path.GetFullPath(temporary).StartsWith(
+                    Path.GetFullPath(versions)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&
+                    (File.GetAttributes(temporary)&FileAttributes.ReparsePoint)==0)
+                    Directory.Delete(temporary,true);
             }
         }
     }
@@ -228,18 +231,16 @@ internal static class Setup
 
     private static void SetCurrent(string app,string previous)
     {
-        if(!smoke)
+        string programs=smoke?Path.Combine(installRoot,"test-shortcuts"):
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        string shortcuts=Path.Combine(programs,"Card Studio");
+        Directory.CreateDirectory(shortcuts);
+        Shortcut(Path.Combine(shortcuts,"Card Studio.lnk"),Path.Combine(app,"Card-Studio.exe"));
+        if(previous!=null&&!String.Equals(app,previous,StringComparison.OrdinalIgnoreCase))
         {
-            string programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-            string shortcuts=Path.Combine(programs,"Card Studio");
-            Directory.CreateDirectory(shortcuts);
-            Shortcut(Path.Combine(shortcuts,"Card Studio.lnk"),Path.Combine(app,"Card-Studio.exe"));
-            if(previous!=null&&!String.Equals(app,previous,StringComparison.OrdinalIgnoreCase))
-            {
-                string old=Path.Combine(previous,"Card-Studio.exe");
-                if(!File.Exists(old))old=Path.Combine(previous,"output","windows","Card-Studio.exe");
-                if(File.Exists(old))Shortcut(Path.Combine(shortcuts,"Previous Card Studio.lnk"),old);
-            }
+            string old=Path.Combine(previous,"Card-Studio.exe");
+            if(!File.Exists(old))old=Path.Combine(previous,"output","windows","Card-Studio.exe");
+            if(File.Exists(old))Shortcut(Path.Combine(shortcuts,"Previous Card Studio.lnk"),old);
         }
         string pointer=Path.Combine(installRoot,"current.txt"),next=pointer+".next";
         File.WriteAllText(next,app);

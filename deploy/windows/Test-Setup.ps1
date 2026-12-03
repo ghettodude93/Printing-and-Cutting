@@ -27,6 +27,9 @@ $clean = Run-Setup $cleanRoot
 $cleanLibrary = Join-Path $clean 'library'
 $db = Join-Path $cleanLibrary 'studio.sqlite'
 if (-not (Test-Path -LiteralPath $db)) { throw 'Private runtime did not start Card Studio.' }
+if (-not (Test-Path -LiteralPath (Join-Path $cleanRoot 'test-shortcuts/Card Studio/Card Studio.lnk'))) {
+    throw 'Setup did not create a Card Studio shortcut.'
+}
 $expected = (Get-FileHash -LiteralPath $db).Hash
 'Keep this exact path' | Set-Content -LiteralPath (Join-Path $cleanLibrary 'original-asset.txt')
 Write-Output 'Clean install started with private runtimes and a Windows-only PATH.'
@@ -41,6 +44,9 @@ if ($backup.Count -ne 1) { throw 'Expected one library backup.' }
 if ((Get-FileHash -LiteralPath (Join-Path $backup.FullName 'studio.sqlite')).Hash -ne $expected) { throw 'Pre-upgrade database backup does not match.' }
 if (-not (Test-Path -LiteralPath (Join-Path $backup.FullName 'original-asset.txt'))) { throw 'Asset backup missing.' }
 if (-not (Test-Path -LiteralPath (Join-Path $clean 'Card-Studio.exe'))) { throw 'Previous launcher was removed.' }
+if (-not (Test-Path -LiteralPath (Join-Path $upgradeRoot 'test-shortcuts/Card Studio/Previous Card Studio.lnk'))) {
+    throw 'Setup did not create the previous version shortcut.'
+}
 Write-Output 'Upgrade retained the absolute library path, copied the original database and asset, and retained the previous launcher.'
 
 $env:PORT = '0'
