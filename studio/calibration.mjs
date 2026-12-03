@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {fingerprint,planCut} from './print-cut.mjs';
 import {artifactHash} from './production.mjs';
 import {isMatless,MATLESS_POP_OUT,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile} from './portrait4-popout.mjs';
 
 const types={scale:'Printer scale',registration:'Optical registration',single:'Single-card cut',
   layout:'Multi-card cut',duplex:'Duplex alignment',maximum:'Maximum cards per sheet','popout-specimen':'Supervised Pop Out specimen',
@@ -50,20 +50,22 @@ export class Calibration {
   artifactForRun(id){
     return this.store.get('SELECT artifact_id FROM calibration_runs WHERE id=?',id)?.artifact_id??id;
   }
-  run(id,saved,createNew,reverse=false){
+  run(id,saved,createNew,order='forward'){
     const row=this.row(id);
+    const profile=widePopOutProfile(order);
     if(isMatless(saved.plan)&&!(isPopOutCalibration(row.kind)&&saved.plan.diagnostic===row.kind))throw Error(MATLESS_PROTOCOL_PENDING);
-    if(reverse&&(row.kind!==WIDE_POP_OUT_PROFILE.diagnostic||saved.plan.diagnostic!==row.kind||
+    if(profile.sequence&&(row.kind!==WIDE_POP_OUT_PROFILE.diagnostic||saved.plan.diagnostic!==row.kind||
       saved.plan.count!==WIDE_POP_OUT_PROFILE.slots.length||saved.plan.sheets.length!==1))
-      throw Error('Reverse order requires a fresh copy of the complete seven-card Pop Out proof.');
-    if(!createNew&&!reverse){
+      throw Error('The comparison order requires a fresh copy of the complete seven-card Pop Out proof.');
+    if(!createNew&&!profile.sequence){
       const existing=this.store.get(`SELECT r.id FROM calibration_runs r JOIN cut_batches b ON b.id=r.id
-        WHERE r.artifact_id=? AND COALESCE(json_extract(b.scope,'$.reversePopOut'),0)=0 ORDER BY r.rowid DESC LIMIT 1`,id);
+        WHERE r.artifact_id=? AND COALESCE(json_extract(b.scope,'$.reversePopOut'),0)=0
+        AND COALESCE(json_extract(b.scope,'$.popOutOrder'),'forward')='forward' ORDER BY r.rowid DESC LIMIT 1`,id);
       if(existing)return existing.id;
     }
     const run=randomUUID();
     this.store.transaction(()=>{
-      const scope={kind:'calibration',artifact:id,...(reverse?{reversePopOut:true}:{})};
+      const scope={kind:'calibration',artifact:id,...(profile.sequence?{popOutOrder:order}:{})};
       this.production.register(run,saved.deck_name,scope,saved.plan,row.artifact_hash,saved.pages,{inTransaction:true});
       this.store.run('INSERT INTO calibration_runs VALUES(?,?)',run,id);
     },{immediate:true});

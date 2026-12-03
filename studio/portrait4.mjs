@@ -5,7 +5,7 @@ import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {REVERSE_POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
+import {popOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const PORTRAIT_PROTOCOL='portrait4-usbprint-type2-v1';
 export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
@@ -332,8 +332,9 @@ export class PortraitProtocol{
     await this.#write(queryTool);
     if(await this.#reply(this.replyMs)!==' 2, 0')throw Error('The cutter did not report an AutoBlade in the first carriage.');
     await this.#write(frame('\\0,0',`Z${profile.bounds}`,'FX20,TJ0'));
-    await this.#write(frame('!3','FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
-    await this.#write(frame('!3','FC18','TF5,1'));
+    const speed=`!${profile.tool.speed}`;
+    await this.#write(frame(speed,'FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
+    await this.#write(frame(speed,'FC18','TF5,1'));
     await this.waitReady();
     for(const packet of packets)await this.#write(packet);
     if(!await this.waitReady(true,profile.slots?this.widePopOutMoveMs:this.popOutMoveMs))return {observed:false};
@@ -383,7 +384,7 @@ export function windowsPortrait(root,env=process.env){
       if(!available||!isDeviceId(job.device)||!profile||job.profile!==profile.id||!['scan','trial'].includes(mode))
         throw Error('A supervised Pop Out session requires the fixed specimen and verified device.');
       signal.throwIfAborted();
-      const scope=profile===REVERSE_POP_OUT_PROFILE?'wide-reverse-':profile===WIDE_POP_OUT_PROFILE?'wide-':'';
+      const scope=profile.helperScope??'';
       const link=new UsbHelperSession(helper,job.device,signal,`bench-popout-${scope}${mode==='scan'?'scan':'cut'}`);
       try{
         await link.open();

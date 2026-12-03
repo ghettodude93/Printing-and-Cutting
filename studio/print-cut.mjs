@@ -3,7 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -366,8 +366,8 @@ export function makePopOutSpecimenJob(plan,number,device){
     paths:[cutPolyline(trim,plan.radius).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)])]};
 }
 
-export function makeWidePopOutJob(plan,number,device,{reverse=false}={}){
-  const profile=WIDE_POP_OUT_PROFILE;
+export function makeWidePopOutJob(plan,number,device,{reverse=false,order=reverse?'reverse':'forward'}={}){
+  const profile=widePopOutProfile(order);
   const sheet=plan.sheets[0],page=plan.pages[0],reg=plan.settings.registration;
   const count=sheet?.sheet_trims?.length;
   if(!isMatless(plan)||plan.diagnostic!==profile.diagnostic||!plan.settings.pop_out_wide||
@@ -375,10 +375,10 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false}={}){
     plan.card_width!==63||plan.card_height!==88||plan.radius!==2.5||plan.bleed!==.5||plan.gap!==1||
     plan.capacity!==profile.slots.length||plan.sheets.length!==1||plan.pages.length!==1||number!==1||
     sheet?.number!==1||sheet.front!==1||sheet.back!==null||page?.number!==1||page.sheet!==1||
-    reg?.id!==profile.id||reg.left!==profile.marks.left||reg.top!==profile.marks.top||
+    reg?.id!==WIDE_POP_OUT_PROFILE.id||reg.left!==profile.marks.left||reg.top!==profile.marks.top||
     reg.span_x!==profile.span[1]/20||reg.span_y!==profile.span[0]/20||
     fingerprint(page.marks)!==fingerprint(specimenMarks(profile))||
-    !count||count>profile.slots.length||(reverse&&count!==profile.slots.length)||
+    !count||count>profile.slots.length||(profile.sequence&&count!==profile.slots.length)||
     plan.count!==count||page.cards.length!==count||!isDeviceId(device))
     throw Error('Use the original supervised wide Letter Pop Out test sheet.');
   const trims=profile.slots.slice(0,count).map(({x,y,rotation})=>rotation?rect(x,y,88,63):rect(x,y,63,88));
@@ -387,10 +387,10 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false}={}){
     fingerprint(page.cards.map(({trim,bleed,rotation})=>({trim,bleed,rotation})))!==fingerprint(printed)||
     fingerprint(sheet.paths)!==fingerprint(trims.map(trim=>roundedPath(trim,2.5))))
     throw Error('The printed and cut paths must match the approved test positions.');
-  const protocol=reverse?REVERSE_POP_OUT_PROFILE.id:profile.id;
-  return {device,firmware:profile.firmware,protocol,profile:protocol,
+  const ordered=profile.sequence?profile.sequence.map(number=>trims[number-1]):trims;
+  return {device,firmware:profile.firmware,protocol:profile.id,profile:profile.id,
     media_handling:MATLESS_POP_OUT,signature:plan.signature,tool:profile.tool,
-    paths:(reverse?trims.toReversed():trims).map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
+    paths:ordered.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
 }
 
 function findLayout(base,input,selection,target,records,allowAlternative){

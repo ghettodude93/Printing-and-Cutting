@@ -206,6 +206,32 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     assert.deepEqual(supervised,['scan','trial','scan','trial','scan','trial']);
     assert.equal(app.store.get("SELECT protocol FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",reverseRun).protocol,
       'portrait4-v105-letter-popout-wide-reverse');
+    const selection={popOutOrder:'top-row-speed2'};
+    await post('calibration/test/'+partial.id,selection,400);
+    await post('calibration/test/'+specimen.id,selection,400);
+    await post('calibration/test/'+wide.id,{popOutOrder:'unsupported'},400);
+    const {batch_id:speed2Run}=await post('calibration/test/'+wide.id,selection);
+    assert.notEqual(speed2Run,wideRun);
+    assert.notEqual(speed2Run,reverseRun);
+    assert.equal((await post('calibration/test/'+wide.id)).batch_id,wideRun);
+    const trial=await (await fetch(origin+'/api/production/batch/'+speed2Run)).json();
+    assert.equal(trial.popOutOrder,'top-row-speed2');
+    const speed2Native='production/native/'+speed2Run+'/1',speed2Sheet='production/sheet/'+speed2Run+'/1';
+    await post(speed2Sheet,{action:'printed',confirm:true});
+    await post(speed2Sheet,{action:'loaded',confirm:true});
+    // A successful registration on a prior speed-3 attempt cannot authorize this copy.
+    await post(speed2Native,{...confirm,wideClearance:true,mode:'trial'},400);
+    await post(speed2Native,{...confirm,mode:'scan'},202);
+    await waitFor('native-registered',speed2Run);
+    await post(speed2Native,{...confirm,mode:'trial'},400);
+    await post(speed2Native,{...confirm,wideClearance:true,mode:'cut'},400);
+    await post(speed2Native,{...confirm,wideClearance:true,mode:'trial'},202);
+    await waitFor('native-await-inspection',speed2Run);
+    await post(speed2Native,{...confirm,wideClearance:true,mode:'trial'},400);
+    assert.deepEqual(supervised,['scan','trial','scan','trial','scan','trial','scan','trial']);
+    assert.equal(app.store.get("SELECT protocol FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",speed2Run).protocol,
+      'portrait4-v105-letter-popout-wide-top-row-speed2');
+    await post('calibration/qualify/'+wide.id,{},409);
     await post('calibration/archive/'+scale.id);
     assert.equal((await post('calibration/history')).some(a=>a.id===scale.id),false);
   }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}

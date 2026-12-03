@@ -17,7 +17,7 @@ export const WIDE_POP_OUT_PROFILE=Object.freeze({
   span:Object.freeze([4888,3918]),search:Object.freeze([118,118]),
   bounds:Object.freeze([4888,3918]),registrationMode:200,
   marks:Object.freeze({left:10,top:10,right:205.9,bottom:254.4,square:5.5,arm:10,stroke:.5}),
-  tool:POP_OUT_PROFILE.tool,diagnostic:'popout-wide-sheet',edgeGuard:.5,
+  tool:POP_OUT_PROFILE.tool,diagnostic:'popout-wide-sheet',edgeGuard:.5,helperScope:'wide-',
   slots:Object.freeze([
     [11.45,35.9,0],[76.45,35.9,0],[141.45,35.9,0],
     [18.95,125.9,90],[108.95,125.9,90],
@@ -25,10 +25,22 @@ export const WIDE_POP_OUT_PROFILE=Object.freeze({
   ].map(([x,y,rotation])=>Object.freeze({x,y,rotation})))
 });
 
-export const REVERSE_POP_OUT_PROFILE=Object.freeze({...WIDE_POP_OUT_PROFILE,id:'portrait4-v105-letter-popout-wide-reverse'});
+export const REVERSE_POP_OUT_PROFILE=Object.freeze({...WIDE_POP_OUT_PROFILE,id:'portrait4-v105-letter-popout-wide-reverse',
+  helperScope:'wide-reverse-',sequence:Object.freeze([7,6,5,4,3,2,1])});
+export const TOP_ROW_SPEED2_POP_OUT_PROFILE=Object.freeze({...WIDE_POP_OUT_PROFILE,id:'portrait4-v105-letter-popout-wide-top-row-speed2',
+  helperScope:'wide-top-row-speed2-',sequence:Object.freeze([7,6,5,4,1,2,3]),tool:Object.freeze({...WIDE_POP_OUT_PROFILE.tool,speed:2})});
+
+const wideProfiles={forward:WIDE_POP_OUT_PROFILE,reverse:REVERSE_POP_OUT_PROFILE,'top-row-speed2':TOP_ROW_SPEED2_POP_OUT_PROFILE};
+export function widePopOutProfile(order){
+  if(typeof order!=='string'||!Object.hasOwn(wideProfiles,order))throw Error('Choose a supported supervised Pop Out cut order.');
+  return wideProfiles[order];
+}
+export function savedPopOutOrder(scope){
+  return scope?.popOutOrder??(scope?.reversePopOut===true?'reverse':'forward');
+}
 
 export function popOutProfile(id){
-  return [POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE].find(profile=>profile.id===id);
+  return [POP_OUT_PROFILE,...Object.values(wideProfiles)].find(profile=>profile.id===id);
 }
 
 const ETX=Buffer.from([3]);

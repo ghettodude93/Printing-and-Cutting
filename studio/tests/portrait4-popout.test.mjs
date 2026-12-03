@@ -5,7 +5,7 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkPopOutSheetPaths,cutPolyline,makeWidePopOutJob,planCut} from '../print-cut.mjs';
 import {PortraitProtocol} from '../portrait4.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,TOP_ROW_SPEED2_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
 
 const evidence=JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/portrait4-popout-frida.json',import.meta.url)));
 const bytesFor=item=>Buffer.from(item.hex.replaceAll(' ',''),'hex');
@@ -160,6 +160,47 @@ test('reverse order changes only complete contour order on an unmodified full pr
   assert.throws(()=>makeWidePopOutJob(plan,2,device,{reverse:true}),/original supervised wide/);
 });
 
+test('the speed-2 trial uses only the approved full proof and preserves every contour and bridge byte',()=>{
+  const plan=widePlan(7),device='1'.repeat(32),selection={order:'top-row-speed2'};
+  const original=makeWidePopOutJob(plan,1,device);
+  const trial=makeWidePopOutJob(plan,1,device,selection);
+  const profile=TOP_ROW_SPEED2_POP_OUT_PROFILE;
+  const order=[7,6,5,4,1,2,3];
+  assert.equal(trial.protocol,profile.id);
+  assert.equal(trial.signature,original.signature);
+  assert.deepEqual(trial.tool,{...original.tool,speed:2});
+  assert.equal(original.tool.speed,3);
+  assert.deepEqual(trial.paths,order.map(card=>original.paths[card-1]));
+  const originalBlocks=original.paths.map(path=>Buffer.concat(compilePopOutPaths([path],WIDE_POP_OUT_PROFILE)));
+  assert.deepEqual(Buffer.concat(compilePopOutPaths(trial.paths,profile)),Buffer.concat(order.map(card=>originalBlocks[card-1])));
+  assert.throws(()=>makeWidePopOutJob(widePlan(6),1,device,selection),/original supervised wide/);
+  assert.throws(()=>makeWidePopOutJob(plan,2,device,selection),/original supervised wide/);
+  plan.pages[0].cards[0].rotation=90;
+  assert.throws(()=>makeWidePopOutJob(plan,1,device,selection),/must match/);
+});
+
+test('speed 2 is set twice in the captured Pop Out setup order, after registration and before drawing',async()=>{
+  const profile=TOP_ROW_SPEED2_POP_OUT_PROFILE;
+  const job=makeWidePopOutJob(widePlan(7),1,'1'.repeat(32),{order:'top-row-speed2'});
+  const setup=[[frame('FG'),[wideTransfer(22)]],status('0'),...[1732,1734,1736].map(s=>[wideTransfer(s),[]])];
+  const register=[...setup,[Buffer.from([27,5]),[wideTransfer(1798),wideTransfer(1802)]],status('0')];
+  const draw=compilePopOutPaths(job.paths,profile).map(packet=>[packet,[]]);
+  const replies=[...register,status('0'),[Buffer.from([27,21]),[frame(' 2, 0')]], [wideTransfer(1804),[]],
+    [frame('!2','FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'),[]],[frame('!2','FC18','TF5,1'),[]],
+    status('0'),...draw,status('1'),status('0'),[wideTransfer(2016),[]],status('0'),
+    [wideTransfer(2022),[]],status('0'),[wideTransfer(2032),[]],status('1'),status('0')];
+  const {protocol,done}=transcript(replies);
+  await assert.rejects(protocol.registerPopOut({...job,tool:{...job.tool,speed:3}}),/captured.*profile/);
+  assert.equal(await protocol.registerPopOut(job),true);
+  assert.deepEqual(await protocol.cutPopOut(job),{observed:true});
+  await assert.rejects(protocol.cutPopOut(job),/successful optical/);
+  done();
+  const scan=transcript([...register]);
+  assert.equal(await scan.protocol.registerPopOut(job,true),true);
+  await assert.rejects(scan.protocol.cutPopOut(job),/successful optical/);
+  scan.done();
+});
+
 test('the compiled Windows USB gate accepts each approved prefix without a connected cutter',
   {skip:process.platform!=='win32'||!process.env.CARD_STUDIO_PORTRAIT_HELPER},()=>{
     for(let count=1;count<=7;count++){
@@ -176,6 +217,17 @@ test('the compiled Windows USB gate accepts each approved prefix without a conne
       {input:encoded+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
     assert.equal(run.status,0,run.error?.message??run.stdout);
     assert.equal(run.stdout.trim(),'OK');
+    const trial=makeWidePopOutJob(widePlan(7),1,'1'.repeat(32),{order:'top-row-speed2'});
+    const speed2=Buffer.concat(compilePopOutPaths(trial.paths,TOP_ROW_SPEED2_POP_OUT_PROFILE)).toString('base64');
+    const result=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-top-row-speed2'],
+      {input:speed2+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.equal(result.status,0,result.error?.message??result.stdout);
+    assert.equal(result.stdout.trim(),'OK');
+    const unauthorized=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['bench-popout-wide-top-row-speed2-cut','1'.repeat(32)],
+      {env:{...process.env,CARD_STUDIO_POPOUT_BENCH_CHILD:''},encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.equal(unauthorized.status,1,unauthorized.error?.message??unauthorized.stdout);
+    const denial=Buffer.from(unauthorized.stdout.trim().slice(4),'base64').toString('utf8');
+    assert.match(denial,/supervised local Card Studio session/);
   });
 
 test('pipe probe ignores unsolicited bare startup status and keeps the actual firmware and readiness',async()=>{
