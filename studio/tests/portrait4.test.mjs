@@ -47,7 +47,9 @@ function transcript(steps,controller=new AbortController()){
       return null;
     }
   };
-  return {protocol:new PortraitProtocol(line,controller.signal,{replyMs:80,scanMs:80,moveMs:100,pollMs:1}),
+  // The timer between motion polls can be delayed by the Windows test runner.
+  // Use the native movement deadline when testing the reply sequence.
+  return {protocol:new PortraitProtocol(line,controller.signal,{replyMs:80,scanMs:80,pollMs:1}),
     together:()=>assert.equal(steps.length,0),writes};
 }
 
@@ -127,6 +129,9 @@ test('AutoBlade bench serializes a slot-one depth command after a recognized too
   const idle=transcript([...setup,tool('2'),depth,status('0')]);
   await assert.rejects(idle.protocol.checkBlade(job),/did not report blade adjustment movement/);
   idle.together();
+  const stuck=transcript([status('1')]);
+  await assert.rejects(stuck.protocol.waitReady(true,0),/did not return to ready/);
+  stuck.together();
   const mismatch=transcript([fg]);
   await assert.rejects(mismatch.protocol.checkBlade(job),/differs/);
   assert.throws(()=>nativeTool({depth:11}),/1–10/);
