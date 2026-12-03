@@ -57,7 +57,8 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     },
     sessionPopOut:async(job,mode,signal,run)=>{
       assert.equal(job.device,pipeDevice);
-      assert.equal(job.paths.length,job.protocol==='portrait4-v105-letter-popout-wide'?7:1);
+      assert.equal(job.paths.length,job.protocol.startsWith('portrait4-v105-letter-popout-wide')?7:1);
+      if(job.protocol.endsWith('-reverse'))assert.deepEqual(job.paths[0][0],[3618,3858]);
       signal.throwIfAborted(); supervised.push(mode);
       return run({registerPopOut:async(_job,scanOnly)=>scanOnly===(mode==='scan'),cutPopOut:async()=>({observed:true})});
     },
@@ -187,6 +188,24 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     assert.deepEqual(supervised,['scan','trial','scan','trial']);
     assert.equal(app.store.get("SELECT path_count FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",wideRun).path_count,7);
     await post('calibration/qualify/'+wide.id,{},409);
+    const partial=await post('calibration/prepare',{kind:'popout-wide-sheet',parts:6});
+    await post('calibration/test/'+partial.id,{reversePopOut:true},400);
+    const {batch_id:reverseRun}=await post('calibration/test/'+wide.id,{reversePopOut:true});
+    assert.notEqual(reverseRun,wideRun);
+    assert.equal((await post('calibration/test/'+wide.id)).batch_id,wideRun);
+    const reversed=await (await fetch(origin+'/api/production/batch/'+reverseRun)).json();
+    assert.equal(reversed.reversePopOut,true);
+    const reverseNative='production/native/'+reverseRun+'/1',reverseSheet='production/sheet/'+reverseRun+'/1';
+    await post(reverseSheet,{action:'printed',confirm:true});
+    await post(reverseSheet,{action:'loaded',confirm:true});
+    await post(reverseNative,{...confirm,wideClearance:true,mode:'trial'},400);
+    await post(reverseNative,{...confirm,mode:'scan'},202);
+    await waitFor('native-registered',reverseRun);
+    await post(reverseNative,{...confirm,wideClearance:true,mode:'trial'},202);
+    await waitFor('native-await-inspection',reverseRun);
+    assert.deepEqual(supervised,['scan','trial','scan','trial','scan','trial']);
+    assert.equal(app.store.get("SELECT protocol FROM cut_native_jobs WHERE batch_id=? AND mode='trial'",reverseRun).protocol,
+      'portrait4-v105-letter-popout-wide-reverse');
     await post('calibration/archive/'+scale.id);
     assert.equal((await post('calibration/history')).some(a=>a.id===scale.id),false);
   }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}

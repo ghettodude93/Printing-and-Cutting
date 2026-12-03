@@ -277,7 +277,7 @@ export function createStudio(options = {}) {
           if(isMatless(saved.plan)&&!supervised)throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
           if(!saved.plan.sheets.length||(!supervised&&!saved.plan.settings.native))throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
           if(await artifactHash(filename)!==record.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
-          return send(res,200,{batch_id:calibration.run(artifact,saved,request.newAttempt===true)});
+          return send(res,200,{batch_id:calibration.run(artifact,saved,request.newAttempt===true,request.reversePopOut===true)});
         }
         if(action==='qualify'&&parts.length===4){
           const row=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
@@ -398,7 +398,8 @@ export function createStudio(options = {}) {
           if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
           if(isPopOutCalibration(saved.plan.diagnostic)){
             const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
-            const job=makeJob(saved.plan,sheet.number,'0'.repeat(32));
+            const reverse=JSON.parse(production.batch(batchId).scope)?.reversePopOut===true;
+            const job=makeJob(saved.plan,sheet.number,'0'.repeat(32),{reverse});
             return send(res,200,{paths:job.paths.length});
           }
           return send(res,200,checkPopOutSheetPaths(saved.plan,sheet.number));
@@ -426,7 +427,8 @@ export function createStudio(options = {}) {
               calibration.row(artifact).kind!==saved.plan.diagnostic||!production.popOutBench)
               throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
             const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
-            const job=makeJob(saved.plan,n,production.popOutBench.device);
+            const reverse=JSON.parse(production.batch(batchId).scope)?.reversePopOut===true;
+            const job=makeJob(saved.plan,n,production.popOutBench.device,{reverse});
             return send(res,202,production.beginNative(batchId,n,request,job));
           }
           if(saved.plan.diagnostic==='registration'&&request.mode!=='scan')throw new HttpError(409,'This artifact is for optical registration only.');

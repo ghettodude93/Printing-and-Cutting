@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -126,7 +126,8 @@ export class Production{
 
   detail(id){
     const {scope,validation,...batch}=this.batch(id);
-    return {...batch,validation:validation?JSON.parse(validation).kind:null,nativeBench:this.native?.bench===true,
+    return {...batch,reversePopOut:JSON.parse(scope)?.reversePopOut===true,
+      validation:validation?JSON.parse(validation).kind:null,nativeBench:this.native?.bench===true,
       nativeAvailable:this.native?.available===true,
       sheets:this.store.all(`SELECT s.number,s.front,s.back,s.front_output,s.back_output,s.state,s.changed_at,s.sim_status,
         (SELECT j.mode FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_mode,
@@ -248,15 +249,19 @@ export class Production{
   }
 
   beginNative(id,n,request,job){
-    const popOut=popOutProfile(job.protocol),wide=popOut===WIDE_POP_OUT_PROFILE;
+    const popOut=popOutProfile(job.protocol),reverse=popOut===REVERSE_POP_OUT_PROFILE;
+    const wide=reverse||popOut===WIDE_POP_OUT_PROFILE;
     if(isMatless(job)&&!popOut)throw Error(MATLESS_PROTOCOL_PENDING);
     const {confirm,mode,manualDepth,loadAndCut,matlessSetup,wideClearance}=request;
     if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
+    if(popOut&&reverse!==(JSON.parse(this.batch(id).scope)?.reversePopOut===true))
+      throw Error('The native cut order must match the saved calibration attempt.');
     const trusted=this.preferences?.read().cutter;
     if(popOut&&(mode==='cut'||!['scan','trial'].includes(mode)||matlessSetup!==true||
       this.popOutBench?.device!==job.device||this.popOutBench?.firmware!==job.firmware||
-      job.paths.length<1||job.paths.length>(wide?WIDE_POP_OUT_PROFILE.slots.length:1)))
+      job.paths.length<1||job.paths.length>(wide?WIDE_POP_OUT_PROFILE.slots.length:1)||
+      (reverse&&job.paths.length!==WIDE_POP_OUT_PROFILE.slots.length)))
       throw Error('Use a supervised Pop Out session and confirm the loaded Letter specimen and cutter setup.');
     if(wide&&mode==='trial'&&wideClearance!==true)
       throw Error('Confirm the seven-card proof clears both pinch rollers and the cutting channel before fitting the blade.');

@@ -5,7 +5,7 @@ import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {WIDE_POP_OUT_PROFILE,popOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
+import {REVERSE_POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const PORTRAIT_PROTOCOL='portrait4-usbprint-type2-v1';
 export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
@@ -336,7 +336,7 @@ export class PortraitProtocol{
     await this.#write(frame('!3','FC18','TF5,1'));
     await this.waitReady();
     for(const packet of packets)await this.#write(packet);
-    if(!await this.waitReady(true,profile===WIDE_POP_OUT_PROFILE?this.widePopOutMoveMs:this.popOutMoveMs))return {observed:false};
+    if(!await this.waitReady(true,profile.slots?this.widePopOutMoveMs:this.popOutMoveMs))return {observed:false};
     await this.#write(frame('TB0'));
     await this.waitReady();
     await this.#write(frame('L0'));
@@ -383,7 +383,7 @@ export function windowsPortrait(root,env=process.env){
       if(!available||!isDeviceId(job.device)||!profile||job.profile!==profile.id||!['scan','trial'].includes(mode))
         throw Error('A supervised Pop Out session requires the fixed specimen and verified device.');
       signal.throwIfAborted();
-      const scope=profile===WIDE_POP_OUT_PROFILE?'wide-':'';
+      const scope=profile===REVERSE_POP_OUT_PROFILE?'wide-reverse-':profile===WIDE_POP_OUT_PROFILE?'wide-':'';
       const link=new UsbHelperSession(helper,job.device,signal,`bench-popout-${scope}${mode==='scan'?'scan':'cut'}`);
       try{
         await link.open();

@@ -182,7 +182,8 @@ export class ProductionSettingsPage {
         <button class="text-button" data-config-action="preview-test" data-url="${escape(p.view_url)}">Preview ${i?'reverse':'front'}</button>
         <a href="${escape(p.view_url)}" target="_blank" rel="noopener">Open PDF</a><a href="${escape(p.download_url)}">Download PDF</a></div>`).join('')}</div>
       <iframe title="Calibration test preview" src="${escape(first.view_url)}#toolbar=0"></iframe>
-      ${!proof&&(native||popOut)?'<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button><div data-calibration-queue></div>':''}
+      ${!proof&&(native||popOut)?`<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button>
+      ${wide&&plan.count===7?'<button class="text-button" data-config-action="reverse-native-test">Start reverse-order test</button>':''}<div data-calibration-queue></div>`:''}
       <h3>Record this attempt</h3><div class="print-settings-grid">${measure.map(field=>input('measurement_'+field,
         ({width:'Measured width',height:'Measured height',trim:'Largest trim error',alignment:'Alignment error'})[field]+' · mm','','type="number" min="0" step=".01"')).join('')}
       ${!proof?control('registered','Registration',[['','Unmeasured'],['yes','Successful'],['no','Failed']],''):''}
@@ -280,9 +281,11 @@ export class ProductionSettingsPage {
         if(value('evidenceSource'))measurements.evidenceSource=value('evidenceSource');
         this.current=await calibrationApi(this.api,'measure/'+this.current.id,measurements);
         this.renderArtifact();this.history=await calibrationApi(this.api,'history');this.renderHistory();
-      }else if(action==='native-test'||action==='new-native-test'){
-        if(action==='new-native-test'&&!window.confirm('Start a distinct attempt for a newly printed physical sheet?'))return;
-        const {batch_id}=await calibrationApi(this.api,'test/'+this.current.id,{newAttempt:action==='new-native-test'});
+      }else if(['native-test','new-native-test','reverse-native-test'].includes(action)){
+        const reversePopOut=action==='reverse-native-test',newAttempt=action!=='native-test';
+        if(newAttempt&&!window.confirm(reversePopOut?'Start a fresh seven-card sheet with cut order 7 through 1?':
+          'Start a distinct attempt for a newly printed physical sheet?'))return;
+        const {batch_id}=await calibrationApi(this.api,'test/'+this.current.id,{newAttempt,reversePopOut});
         await this.showBatch(this.element.querySelector('[data-calibration-queue]'),batch_id);
       }else if(action==='qualify'){
         if(!window.confirm('Confirm these results are from separate, measured physical sheets cut without tape.'))return;

@@ -5,7 +5,7 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkPopOutSheetPaths,cutPolyline,makeWidePopOutJob,planCut} from '../print-cut.mjs';
 import {PortraitProtocol} from '../portrait4.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
 
 const evidence=JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/portrait4-popout-frida.json',import.meta.url)));
 const bytesFor=item=>Buffer.from(item.hex.replaceAll(' ',''),'hex');
@@ -147,6 +147,19 @@ test('wide native session sends the captured registration and work boundary and 
   done();
 });
 
+test('reverse order changes only complete contour order on an unmodified full proof',()=>{
+  const plan=widePlan(7),device='1'.repeat(32);
+  const original=makeWidePopOutJob(plan,1,device);
+  const reverse=makeWidePopOutJob(plan,1,device,{reverse:true});
+  assert.equal(reverse.protocol,REVERSE_POP_OUT_PROFILE.id);
+  assert.equal(reverse.signature,original.signature);
+  assert.deepEqual(reverse.paths,original.paths.toReversed());
+  const originalBlocks=original.paths.map(path=>Buffer.concat(compilePopOutPaths([path],WIDE_POP_OUT_PROFILE)));
+  assert.deepEqual(Buffer.concat(compilePopOutPaths(reverse.paths,REVERSE_POP_OUT_PROFILE)),Buffer.concat(originalBlocks.toReversed()));
+  assert.throws(()=>makeWidePopOutJob(widePlan(6),1,device,{reverse:true}),/original supervised wide/);
+  assert.throws(()=>makeWidePopOutJob(plan,2,device,{reverse:true}),/original supervised wide/);
+});
+
 test('the compiled Windows USB gate accepts each approved prefix without a connected cutter',
   {skip:process.platform!=='win32'||!process.env.CARD_STUDIO_PORTRAIT_HELPER},()=>{
     for(let count=1;count<=7;count++){
@@ -157,6 +170,12 @@ test('the compiled Windows USB gate accepts each approved prefix without a conne
       assert.equal(run.status,0,run.error?.message??run.stdout);
       assert.equal(run.stdout.trim(),'OK');
     }
+    const reversed=makeWidePopOutJob(widePlan(7),1,'1'.repeat(32),{reverse:true});
+    const encoded=Buffer.concat(compilePopOutPaths(reversed.paths,REVERSE_POP_OUT_PROFILE)).toString('base64');
+    const run=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-reverse'],
+      {input:encoded+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.equal(run.status,0,run.error?.message??run.stdout);
+    assert.equal(run.stdout.trim(),'OK');
   });
 
 test('pipe probe ignores unsolicited bare startup status and keeps the actual firmware and readiness',async()=>{

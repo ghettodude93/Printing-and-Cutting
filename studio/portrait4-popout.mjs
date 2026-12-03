@@ -25,8 +25,10 @@ export const WIDE_POP_OUT_PROFILE=Object.freeze({
   ].map(([x,y,rotation])=>Object.freeze({x,y,rotation})))
 });
 
+export const REVERSE_POP_OUT_PROFILE=Object.freeze({...WIDE_POP_OUT_PROFILE,id:'portrait4-v105-letter-popout-wide-reverse'});
+
 export function popOutProfile(id){
-  return [POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE].find(profile=>profile.id===id);
+  return [POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE].find(profile=>profile.id===id);
 }
 
 const ETX=Buffer.from([3]);

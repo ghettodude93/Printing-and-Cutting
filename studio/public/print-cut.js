@@ -469,6 +469,7 @@ export async function openCutBatch(form,api,id,scroll=false){
   const focusSheet=batch.sheets.find(s=>!['completed-operator','skipped'].includes(s.state))?.number;
   const widePopOut=batch.calibrationKind==='popout-wide-sheet';
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
+    ${batch.reversePopOut?'<p>Reverse-order trial. Cards cut in order 7 through 1.</p>':''}
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
     <p>${batch.popOutSpecimen?'Print at Actual Size. Load the Koala Letter specimen without a mat, registration square upper left and right roller at Letter.':
@@ -497,7 +498,8 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
         ${(!batch.matless||batch.popOutSpecimen)&&s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
         ${batch.popOutBench&&s.state==='ready-to-cut'?button('native-scan','Supervised registration only'):''}
-        ${batch.popOutBench&&s.state==='native-registered'?button('native-trial',widePopOut?'Supervised Pop Out sheet cut':'Supervised single-card Pop Out cut'):''}
+        ${batch.popOutBench&&s.state==='native-registered'?button('native-trial',batch.reversePopOut?'Supervised reverse-order cut':
+          widePopOut?'Supervised Pop Out sheet cut':'Supervised single-card Pop Out cut'):''}
         ${nativeReady?((batch.nativeValidated&&!batch.calibrationKind)?(!batch.requiresBladeCheck?button('native-cut','Scan &amp; Cut'):''):
           button('native-scan','Native registration only')+(!batch.requiresBladeCheck&&batch.calibrationKind!=='registration'?button('native-trial','Native trial cut'):'')):''}
         ${nativeReady&&batch.requiresBladeCheck?'<p>Complete the AutoBlade check in Calibration Center before cutting.</p>':''}

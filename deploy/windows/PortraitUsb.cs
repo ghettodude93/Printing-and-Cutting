@@ -212,6 +212,7 @@ internal static class PortraitUsb
         private const string SpecimenHash="aeb23851855c6a1f33f136dda301c72ceec659f5993a0d3f39235422eeb31674";
         private static readonly int[] PacketLengths={122,119,126,128,7};
         private static readonly int[] WideLengths={501,1002,1503,2003,2503,3003,3503};
+        private const string ReverseWideHash="fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c";
         private static readonly string[] WideHashes={
             "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
             "6e9ab82023b7e2bf3c0c911b6aca73485fe0de40c0616541e59b7078fbdf810d",
@@ -226,14 +227,17 @@ internal static class PortraitUsb
             "\\0,0|Z4771,3683|FX20,TJ0", "!3|FC0|FE0,0|FF1,0,0|FF1,1,0|FX20,TJ3", "!3|FC18|TF5,1", null,
             "TB0", "L0", "\\0,0|M0,0|TR0,0|FN0|TB50,0"
         };
-        private readonly bool cutting,wide;
+        private readonly bool cutting,wide,reverse;
         private readonly StringBuilder response=new StringBuilder();
         private byte[] contour;
         private int stage,packet,offset;
         private bool firmwareRequested,firmware,waiting,ready,sawMotion,postScanReady,toolPending,autoBlade;
         private string registration;
 
-        public PopOutBench(bool cutting,bool wide=false) { this.cutting=cutting; this.wide=wide; }
+        public PopOutBench(bool cutting,bool wide=false,bool reverse=false)
+        {
+            this.cutting=cutting; this.wide=wide; this.reverse=reverse;
+        }
 
         private string Step(int index)
         {
@@ -252,12 +256,14 @@ internal static class PortraitUsb
         public void Prepare(byte[] bytes)
         {
             int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
-            if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502))
+            if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502) ||
+                (reverse && prefix!=WideLengths.Length-1))
                 throw new IOException("Invalid supervised Pop Out specimen submission.");
             using (var sha=SHA256.Create())
             {
                 string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
-                if (digest!=(wide ? WideHashes[prefix] : SpecimenHash))
+                string approved=reverse ? ReverseWideHash : wide ? WideHashes[prefix] : SpecimenHash;
+                if (digest!=approved)
                     throw new IOException("The contour does not match the approved Pop Out specimen.");
             }
             if (wide) { contour=bytes; return; }
@@ -374,15 +380,21 @@ internal static class PortraitUsb
             if (!value) throw new IOException("Supervised Pop Out gate self-test failed.");
         }
 
-        public static void SelfTest(byte[] drawing,bool wide=false)
+        public static void SelfTest(byte[] drawing,bool wide=false,bool reverse=false)
         {
-            var gate=new PopOutBench(true,wide);
+            var gate=new PopOutBench(true,wide,reverse);
             var query=new byte[]{27,5};
             Check(!gate.Permit(Framed("FG")));
             var invalid=(byte[])drawing.Clone(); invalid[30]^=1;
             bool rejected=false;
             try { gate.Prepare(invalid); } catch(IOException) { rejected=true; }
             Check(rejected);
+            if (wide && drawing.Length==WideLengths[WideLengths.Length-1])
+            {
+                rejected=false;
+                try { new PopOutBench(true,true,!reverse).Prepare(drawing); } catch(IOException) { rejected=true; }
+                Check(rejected);
+            }
             gate.Prepare(drawing);
             Check(gate.Permit(Framed("FG")));
             gate.Observe(Framed("2|Portrait 4 V1.05    "));
@@ -422,7 +434,7 @@ internal static class PortraitUsb
             }
             Check(!gate.Permit(Framed(Steps[0])));
 
-            gate=new PopOutBench(false,wide);
+            gate=new PopOutBench(false,wide,reverse);
             Check(gate.Permit(Framed("FG"))); gate.Observe(Framed("Portrait 4 V1.05"));
             Check(gate.Permit(query)); gate.Observe(Framed("0"));
             for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
@@ -453,12 +465,14 @@ internal static class PortraitUsb
     {
         try
         {
-            if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide"))
+            if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide" ||
+                args[0]=="self-test-popout-wide-reverse"))
             {
-                bool wideTest=args[0]=="self-test-popout-wide";
+                bool reverseTest=args[0]=="self-test-popout-wide-reverse";
+                bool wideTest=reverseTest || args[0]=="self-test-popout-wide";
                 var input=Console.ReadLine();
                 if (input==null || input.Length>(wideTest ? 4700 : 700)) throw new IOException("Supply the fixed Pop Out state-test specimen.");
-                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest);
+                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest,reverseTest);
                 Reply("OK"); return 0;
             }
             if (args.Length==1 && args[0]=="self-test")
@@ -478,11 +492,12 @@ internal static class PortraitUsb
                     throw new IOException("USB helper fixture failed.");
                 Reply("OK"); return 0;
             }
-            bool wide = args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut");
+            bool reverse = args.Length==2 && (args[0]=="bench-popout-wide-reverse-scan" || args[0]=="bench-popout-wide-reverse-cut");
+            bool wide = reverse || (args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut"));
             bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
             if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])
                 throw new IOException("A supervised local Card Studio session is required.");
-            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide) : null;
+            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide,reverse) : null;
             bool pipes = bench || (args.Length==1 && args[0]=="list-popout") || (args.Length==2 && args[0]=="probe-popout");
             var devices = Devices(pipes ? UsbDevice : UsbPrint);
             if (args.Length==1 && (args[0]=="list" || pipes))

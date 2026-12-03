@@ -50,14 +50,21 @@ export class Calibration {
   artifactForRun(id){
     return this.store.get('SELECT artifact_id FROM calibration_runs WHERE id=?',id)?.artifact_id??id;
   }
-  run(id,saved,createNew){
+  run(id,saved,createNew,reverse=false){
     const row=this.row(id);
     if(isMatless(saved.plan)&&!(isPopOutCalibration(row.kind)&&saved.plan.diagnostic===row.kind))throw Error(MATLESS_PROTOCOL_PENDING);
-    const existing=this.store.get('SELECT id FROM calibration_runs WHERE artifact_id=? ORDER BY rowid DESC LIMIT 1',id);
-    if(existing&&!createNew)return existing.id;
+    if(reverse&&(row.kind!==WIDE_POP_OUT_PROFILE.diagnostic||saved.plan.diagnostic!==row.kind||
+      saved.plan.count!==WIDE_POP_OUT_PROFILE.slots.length||saved.plan.sheets.length!==1))
+      throw Error('Reverse order requires a fresh copy of the complete seven-card Pop Out proof.');
+    if(!createNew&&!reverse){
+      const existing=this.store.get(`SELECT r.id FROM calibration_runs r JOIN cut_batches b ON b.id=r.id
+        WHERE r.artifact_id=? AND COALESCE(json_extract(b.scope,'$.reversePopOut'),0)=0 ORDER BY r.rowid DESC LIMIT 1`,id);
+      if(existing)return existing.id;
+    }
     const run=randomUUID();
     this.store.transaction(()=>{
-      this.production.register(run,saved.deck_name,{kind:'calibration',artifact:id},saved.plan,row.artifact_hash,saved.pages,{inTransaction:true});
+      const scope={kind:'calibration',artifact:id,...(reverse?{reversePopOut:true}:{})};
+      this.production.register(run,saved.deck_name,scope,saved.plan,row.artifact_hash,saved.pages,{inTransaction:true});
       this.store.run('INSERT INTO calibration_runs VALUES(?,?)',run,id);
     },{immediate:true});
     return run;
