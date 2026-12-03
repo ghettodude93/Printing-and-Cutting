@@ -44,9 +44,10 @@ async function bounded(operation){
 }
 
 export class Production{
-  constructor(store,native=null){
+  constructor(store,native=null,preferences=null){
     this.store=store;
     this.native=native;
+    this.preferences=preferences;
     this.locked=false;
     this.activeNative=null;
     this.probeAbort=null;
@@ -70,9 +71,11 @@ export class Production{
 
   validations(){return this.store.all('SELECT data FROM cut_validations').map(row=>JSON.parse(row.data));}
 
-  saveValidation(plan,evidence){
+  saveValidation(plan,evidence,{guided=false}={}){
     const {profile}=plan;
-    for(const field of ['material','sku','printer','printer_settings','cutter','firmware','driver','mat','tool','tool_settings','calibration']){
+    const required=['material','printer','printer_settings','cutter','firmware','mat','tool','tool_settings'];
+    if(!guided)required.push('sku','driver','calibration');
+    for(const field of required){
       if(!profile[field])throw Error('Record the actual '+field.replaceAll('_',' ')+' before saving validation.');
     }
     const record={...trialEvidence(evidence),signature:plan.signature,paper:plan.paper,capacity:plan.capacity,
@@ -89,10 +92,10 @@ export class Production{
     return record;
   }
 
-  register(id,label,scope,plan,digest,archivePages=null){
+  register(id,label,scope,plan,digest,archivePages=null,{inTransaction=false}={}){
     const pages=plan.selected_pages??plan.pages.map(p=>p.number);
     const position=new Map(pages.map((n,i)=>[n,i+1]));
-    this.store.transaction(()=>{
+    const add=()=>{
       this.store.run('INSERT INTO cut_batches VALUES(?,?,?,?,?,?,?,?)',
         id,label,at(),JSON.stringify(scope),fingerprint({plan,archivePages}),digest,plan.capacity,
         plan.validation?JSON.stringify(plan.validation):null);
@@ -102,11 +105,12 @@ export class Production{
         this.store.run('INSERT INTO cut_sheets VALUES(?,?,?,?,?,?,?,?,?)',id,number,front,back,first,reverse,
           first!==null&&(back===null||reverse!==null)?'export-ready':'partial-export',at(),null);
       }
-    },{immediate:true});
+    };
+    if(inTransaction)add();else this.store.transaction(add,{immediate:true});
   }
 
   list(scope){
-    return this.store.all('SELECT id,label,created_at,capacity,validation FROM cut_batches ORDER BY (scope=?) DESC,created_at DESC,id DESC LIMIT 30',
+    return this.store.all("SELECT id,label,created_at,capacity,validation FROM cut_batches WHERE json_extract(scope,'$.kind') IS NOT 'calibration' ORDER BY (scope=?) DESC,created_at DESC,id DESC LIMIT 30",
       JSON.stringify(scope)).map(b=>({...b,validation:b.validation?JSON.parse(b.validation).kind:null}));
   }
 
@@ -188,19 +192,59 @@ export class Production{
     return {enabled:true};
   }
 
+  trustCutter({device,confirm}){
+    if(confirm!==true||this.lastProbe?.device!==device||!isDeviceId(device))
+      throw Error('Check the connected cutter before authorizing it.');
+    if(this.activeNative||this.probeAbort||this.locked)throw Error('Wait for the current operation to finish.');
+    return this.preferences.trust(this.lastProbe);
+  }
+
+  async testBlade({confirm,depth}){
+    const trusted=this.preferences.read().cutter;
+    if(confirm!==true||!trusted||!Number.isInteger(depth)||depth<1||depth>10)
+      throw Error('Select an authorized cutter and confirm the bench adjustment.');
+    if(!this.native?.available||this.activeNative||this.probeAbort||this.locked||this.closing)
+      throw Error('The cutter is unavailable or another operation is active.');
+    const abort=new AbortController();
+    this.probeAbort=abort;this.bladeTest=null;
+    try{
+      const result=await this.native.session(trusted.id,abort.signal,protocol=>
+        protocol.checkBlade({firmware:trusted.firmware,tool:{depth}}));
+      this.bladeTest={device:trusted.id,firmware:trusted.firmware,depth};
+      return result;
+    }finally{this.probeAbort=null;}
+  }
+
+  recordBlade({depth,confirm}){
+    if(confirm!==true||!this.bladeTest||depth!==this.bladeTest.depth)
+      throw Error('Confirm the physical indicator matches the commanded depth.');
+    const next=this.preferences.checkedBlade(this.bladeTest);
+    this.bladeTest=null;
+    return next;
+  }
+
   nativeQualified(job){
     return Boolean(this.store.get(`SELECT 1 FROM cut_native_jobs WHERE device=? AND firmware=?
       AND protocol=? AND status='measured' AND mode='trial' AND path_count=1 LIMIT 1`,job.device,job.firmware,PORTRAIT_PROTOCOL));
   }
 
   beginNative(id,n,request,job){
-    const {confirm,mode}=request;
+    const {confirm,mode,manualDepth,loadAndCut}=request;
     if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');
-    if(mode!=='cut'){
+    const trusted=this.preferences?.read().cutter;
+    if(trusted&&(trusted.id!==job.device||trusted.firmware!==job.firmware))
+      throw Error('Reauthorize the saved cutter in Settings after a device or firmware change.');
+    if(mode!=='cut'&&!trusted){
       if(!this.native.bench)throw Error('Trial motion requires locally enabling the Portrait 4 bench gate.');
       if(this.benchDevice&&this.benchDevice!==job.device)throw Error('Enable a supervised session for the cutter assigned to this batch.');
     }
+    if(mode!=='scan'&&this.preferences&&!this.native.bench&&!trusted)
+      throw Error('Authorize the cutter in Settings before moving the blade.');
+    if(mode!=='scan'&&job.tool.depth!==undefined&&!trusted?.bladeChecked)
+      throw Error('Confirm the physical AutoBlade indicator in Calibration before cutting.');
+    if(mode!=='scan'&&job.tool.depth===undefined&&trusted&&manualDepth!==true)
+      throw Error('Confirm the manually set blade depth for this saved batch.');
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
     const qualified=this.nativeQualified(job);
     if(job.compact&&!qualified)throw Error('Qualify the cutter on a standard-mark trial sheet before using compact registration marks.');
@@ -210,7 +254,8 @@ export class Production{
       throw Error('Production cutting requires a measured cutter qualification and native validation for this exact layout.');
     const attempt=this.store.transaction(()=>{
       const sheet=this.sheet(id,n);
-      if(!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
+      const combined=mode==='cut'&&loadAndCut===true&&sheet.state==='printed-confirmed';
+      if(!combined&&!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
       if(mode==='trial'&&!qualified&&sheet.state!=='native-registered')
         throw Error('Run a successful registration-only scan on this sheet before the first test cut.');
       if(this.store.get("SELECT 1 FROM cut_sheets WHERE state IN ('native-registering','native-cutting') LIMIT 1"))
@@ -219,6 +264,7 @@ export class Production{
         mode,path_count,status,changed_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,n,job.signature,job.device,
         job.firmware,PORTRAIT_PROTOCOL,mode,job.paths.length,'registering',at());
       this.store.run("UPDATE cut_sheets SET state='native-registering',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
+      if(combined)this.event(id,n,'loaded','Operator confirmed the exact printed sheet before cutting.');
       this.event(id,n,'native-registering',mode);
       return result.lastInsertRowid;
     },{immediate:true});
@@ -235,7 +281,9 @@ export class Production{
     current.done=(async()=>{
       try{
         const result=await this.native.session(job.device,current.abort.signal,async protocol=>{
-          if(!await protocol.register(job,mode==='scan'))return 'failed';
+          if(!await protocol.register(job,mode==='scan',
+            ()=>update('native-registering','registering',`Adjusting AutoBlade to depth ${job.tool.depth}.`),
+            ()=>update('native-registering','registering','Searching for the optical registration marks.')))return 'failed';
           this.event(id,n,'native-registration-success');
           if(mode==='scan')return 'registered';
           current.abort.signal.throwIfAborted();

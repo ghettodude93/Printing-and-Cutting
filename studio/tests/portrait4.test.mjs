@@ -113,6 +113,39 @@ test('compact registration uses supported length and thickness with paper-specif
   link.together();
 });
 
+test('AutoBlade bench serializes a slot-one depth command after a recognized tool and requires a motion transition',async()=>{
+  const v105='Portrait 4 V1.05',job={firmware:v105,tool:{depth:5}},readVersion=['FG'+end,[v105+end]];
+  const setup=[readVersion,status('0'),['\x1b\x04',[]],readVersion,start.at(-1),status('0')];
+  const tool=value=>['\x1b\x15',[value+end]];
+  const depth=['TF5,1'+end,[]];
+  const success=transcript([...setup,tool('2,0'),depth,status('1'),status('0')]);
+  assert.deepEqual(await success.protocol.checkBlade(job),{commandedDepth:5,depthReadback:false});
+  success.together();
+  const wrongTool=transcript([...setup,tool('0')]);
+  await assert.rejects(wrongTool.protocol.checkBlade(job),/identify an AutoBlade/);
+  wrongTool.together();
+  const idle=transcript([...setup,tool('2'),depth,status('0')]);
+  await assert.rejects(idle.protocol.checkBlade(job),/did not report blade adjustment movement/);
+  idle.together();
+  const mismatch=transcript([fg]);
+  await assert.rejects(mismatch.protocol.checkBlade(job),/differs/);
+  assert.throws(()=>nativeTool({depth:11}),/1–10/);
+});
+
+test('AutoBlade command completes before registration and a depth failure blocks optical scan and cutting',async()=>{
+  const v105='Portrait 4 V1.05',readVersion=['FG'+end,[v105+end]];
+  const job=jobFor(fixture({cut_firmware:v105,cut_native_depth:5}));
+  const sequence=[readVersion,status('0'),['\x1b\x04',[]],readVersion,start.at(-1),tools,status('0'),
+    ['\x1b\x15',['2'+end]],['TF5,1'+end,[]]];
+  const confirmed=transcript([...sequence,status('1'),status('0'),...scan(['    0'+end])]);
+  assert.equal(await confirmed.protocol.register(job),true);
+  confirmed.together();
+  const unconfirmed=transcript([...sequence,status('0')]);
+  await assert.rejects(unconfirmed.protocol.register(job),/adjustment movement/);
+  await assert.rejects(unconfirmed.protocol.cut(job),/Successful optical/);
+  unconfirmed.together();
+});
+
 test('registration distinguishes padded acknowledgement, bad marks, bare idle and unexpected extra framing',async()=>{
   const job=jobFor(fixture());
   for(const [replies,match] of [

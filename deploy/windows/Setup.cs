@@ -32,6 +32,24 @@ internal static class Setup
             if(previous==null&&Directory.Exists(legacy)&&File.Exists(Path.Combine(legacy,"studio","windows-start.mjs")))
                 previous=legacy;
             string previousLibrary=previous==null?null:LibraryOf(previous);
+            string selectedLibrary=null;
+            if(!smoke&&previousLibrary==null&&Directory.Exists(Path.GetDirectoryName(legacy))&&
+                MessageBox.Show("Do you have a Card Studio library in another folder? Choose Yes to locate it or No to start a new library.",
+                    "Card Studio Setup",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)
+            {
+                using(var folder=new FolderBrowserDialog{Description="Select your Card Studio application or library folder.",ShowNewFolderButton=false})
+                {
+                    if(folder.ShowDialog()!=DialogResult.OK)return 0;
+                    if(File.Exists(Path.Combine(folder.SelectedPath,"studio","windows-start.mjs")))
+                    {
+                        previous=folder.SelectedPath;
+                        previousLibrary=LibraryOf(previous);
+                    }
+                    else previousLibrary=selectedLibrary=folder.SelectedPath;
+                    if(!File.Exists(Path.Combine(previousLibrary,"studio.sqlite")))
+                        throw new IOException("This folder does not contain a Card Studio library.");
+                }
+            }
             bool upgrade=false;
             if(previousLibrary!=null&&Directory.Exists(previousLibrary))
             {
@@ -44,7 +62,7 @@ internal static class Setup
             string app=null;
             if(smoke)
             {
-                app=Install(previous,upgrade,Console.WriteLine);
+                app=Install(previous,selectedLibrary,upgrade,Console.WriteLine);
                 return Launch(app,true);
             }
             using(var window=new Form{Text="Card Studio Setup",ClientSize=new Size(470,130),
@@ -57,7 +75,7 @@ internal static class Setup
                 window.Controls.Add(note);window.Controls.Add(progress);
                 window.Shown+=async(sender,eventArgs)=>{
                     try{
-                        app=await Task.Run(()=>Install(previous,upgrade,message=>window.BeginInvoke((Action)(()=>note.Text=message))));
+                        app=await Task.Run(()=>Install(previous,selectedLibrary,upgrade,message=>window.BeginInvoke((Action)(()=>note.Text=message))));
                     }catch(Exception error){failure=error;}
                     window.Close();
                 };
@@ -106,7 +124,7 @@ internal static class Setup
         return Path.Combine(app,"library");
     }
 
-    private static string Install(string previous,bool upgrade,Action<string> report)
+    private static string Install(string previous,string selectedLibrary,bool upgrade,Action<string> report)
     {
         Directory.CreateDirectory(installRoot);
         using(var installLock=new FileStream(Path.Combine(installRoot,"setup.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None))
@@ -117,7 +135,7 @@ internal static class Setup
             if(Directory.Exists(app))
             {
                 // Repeated installation of the same revision keeps its existing binding.
-                if(upgrade&&!String.Equals(LibraryOf(app),LibraryOf(previous),StringComparison.OrdinalIgnoreCase))
+                if(upgrade&&!String.Equals(LibraryOf(app),selectedLibrary??LibraryOf(previous),StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("This version is already installed for a different library.");
                 SetCurrent(app,previous);
                 return app;
@@ -143,14 +161,17 @@ internal static class Setup
                 using(var input=File.OpenRead(source))Extract(input,staged,BuildInfo.SourcePrefix);
                 using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("CardStudio.Runtime.zip"))
                     Extract(input,staged,"");
-                string library=upgrade?LibraryOf(previous):Path.Combine(app,"library");
+                string library=upgrade?(selectedLibrary??LibraryOf(previous)):Path.Combine(app,"library");
                 if(upgrade)
                 {
                     report("Backing up your existing library…");
                     Backup(library);
-                    string legacyPointer=Path.Combine(previous,"Card-Studio.legacy.txt");
-                    string legacy=File.Exists(legacyPointer)?File.ReadAllText(legacyPointer).Trim():previous;
-                    File.WriteAllText(Path.Combine(staged,"Card-Studio.legacy.txt"),legacy);
+                    if(previous!=null)
+                    {
+                        string legacyPointer=Path.Combine(previous,"Card-Studio.legacy.txt");
+                        string legacy=File.Exists(legacyPointer)?File.ReadAllText(legacyPointer).Trim():previous;
+                        File.WriteAllText(Path.Combine(staged,"Card-Studio.legacy.txt"),legacy);
+                    }
                 }
                 File.WriteAllText(Path.Combine(staged,"Card-Studio.library.txt"),library);
                 Directory.Move(staged,app);

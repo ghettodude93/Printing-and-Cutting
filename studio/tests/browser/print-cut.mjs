@@ -21,10 +21,12 @@ try{
     discover:async()=>({devices:[{id:cutterId,model:'Portrait 4 fixture'}],bench:true,message:'Fixture ready.'}),
     session:async(id,_signal,work)=>{
       assert.equal(id,cutterId);
-      return work({firmware:async()=>'Portrait 4 V0.99',status:async()=>'ready',
+      return work({firmware:async()=>'Portrait 4 V1.05',status:async()=>'ready',
+        checkBlade:async job=>({commandedDepth:job.tool.depth,depthReadback:false}),
         register:async()=>true,cut:async()=>{cutRequests++;return {observed:true};}});
     }};
-  app=createStudio({library:dir,seed:false,status:{available:false},runner:{python},accessEnvironment:{},nativeCutter});
+  app=createStudio({library:dir,seed:false,status:{available:false},runner:{python},accessEnvironment:{},nativeCutter,
+    listPrinters:async()=>[{name:'Epson ET-2900 fixture',driver:'Fixture driver'}]});
   const host=await app.listen(0);
   const {id,cards}=app.store.createDeck({name:'Browser QA'},[{name:'Synthetic card',quantity:7}]);
   app.store.addVersion(cards[0].id,{image_path:image,summary:{name:'Synthetic card'}});
@@ -79,25 +81,33 @@ try{
   await page.getByText('simulated cut complete',{exact:true}).waitFor();
   await mode.selectOption('standard');
   assert.equal(await page.locator('[name=gap]').inputValue(),'3');
-  await mode.selectOption('cut');
-  await page.locator('[data-cut-remember]').check();
-  await page.reload();
-  await openPrint();
-  await page.getByText('physical calibration required',{exact:false}).waitFor();
-  assert.equal(await mode.inputValue(),'cut');
   page.on('dialog',dialog=>dialog.accept(dialog.type()==='prompt'?
     (dialog.message().includes('largest absolute')?'0.1':'Fixture edges and alignment measured'):''));
-  await page.getByText('Set up printer and cutter',{exact:true}).click();
-  await page.getByRole('button',{name:'Next',exact:true}).click();
-  await page.getByRole('button',{name:'Find Portrait 4 USB interfaces'}).click();
-  await page.getByRole('button',{name:'Check firmware and readiness'}).click();
-  await page.getByText('Portrait 4 V0.99 · ready',{exact:true}).waitFor();
-  assert.equal(await page.locator('[name=cut_native]').isChecked(),true);
-  await page.getByRole('button',{name:'Next',exact:true}).click();
-  await page.getByRole('button',{name:'Next',exact:true}).click();
-  await page.getByRole('button',{name:'Set up one-card trial'}).click();
-  await page.getByText('1 per full sheet',{exact:false}).waitFor();
-  await page.locator('#print-form [type=submit]').click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link',{name:'Settings',exact:true}).click();
+  await page.getByRole('button',{name:'Check cutter',exact:true}).click();
+  await page.getByRole('button',{name:'Authorize this cutter',exact:true}).click();
+  await page.getByText('Authorized cutter connected',{exact:true}).waitFor();
+  assert.equal(await page.locator('[name=cut_native_depth]').inputValue(),'5');
+  assert.equal(await page.locator('[name=cut_native_force]').inputValue(),'20');
+  await page.locator('[name=productionMode]').selectOption('cut');
+  await page.getByRole('button',{name:'Save defaults',exact:true}).click();
+  await page.getByText('Settings saved to your library.',{exact:true}).waitFor();
+  await page.getByRole('link',{name:'Calibration Center',exact:true}).click();
+  await page.getByRole('button',{name:'Adjust AutoBlade',exact:true}).click();
+  await page.getByText(/Commanded depth 2/).waitFor();
+  await page.getByRole('button',{name:'Confirm the depth indicator',exact:true}).click();
+  await page.getByText('Physical depth indication recorded.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Prepare Test',exact:true}).click();
+  const proof=page.getByTitle('Calibration test preview',{exact:true});
+  await proof.waitFor();
+  const firstProof=await proof.getAttribute('src');
+  assert.ok(firstProof.includes('/api/calibration/pdf/'));
+  await page.getByRole('button',{name:'Prepare Test',exact:true}).click();
+  assert.equal(await proof.getAttribute('src'),firstProof);
+  await page.locator('[name=test_kind]').selectOption('single');
+  await page.getByRole('button',{name:'Prepare Test',exact:true}).click();
+  await page.getByRole('button',{name:'Open cutter test',exact:true}).click();
   await page.getByRole('button',{name:'Confirm printed',exact:true}).click();
   await page.getByRole('button',{name:'Confirm loaded and oriented',exact:true}).click();
   await page.getByRole('button',{name:'Native registration only',exact:true}).click();
@@ -107,10 +117,15 @@ try{
   await page.getByRole('button',{name:'Record measured cut',exact:true}).click();
   await page.getByText(/cut complete \(operator confirmed\)/).waitFor();
   assert.equal(cutRequests,1);
-  await page.getByRole('button',{name:'Next',exact:true}).click();
-  await page.getByRole('button',{name:'Return to my chosen layout'}).click();
+  await page.goto(host+'/#deck/'+id);
+  await openPrint();
+  await page.getByText('physical calibration required',{exact:false}).waitFor();
+  assert.equal(await mode.inputValue(),'cut');
   assert.equal(await page.locator('[name=cut_layout]').inputValue(),'auto');
-  assert.equal(await page.locator('[name=page_range]').inputValue(),'');
+  assert.equal(await page.locator('[name=cut_native_depth]').inputValue(),'5');
+  await page.setViewportSize({width:390,height:850});
+  const layout=await page.locator('#print-form').evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth}));
+  assert.ok(layout.scroll<=layout.width+2);
   assert.deepEqual(browserErrors,[]);
   console.log('Print & Cut Edge workflow passed, including native queue controls against a protocol fixture.');
 }finally{

@@ -21,7 +21,10 @@ import {planCut,fingerprint,simulationJob} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {pythonExecutable} from './python-runtime.mjs';
-import {windowsPrinters} from './windows-printers.mjs';
+import {windowsPrinters,windowsPrint,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
+import {ProductionSettings} from './production-settings.mjs';
+import {Calibration} from './calibration.mjs';
+import {SpoolJobs} from './spool-jobs.mjs';
 import {ArtworkLibrary} from './artwork-library.mjs';import {ART_UPLOAD_BODY_LIMIT} from './uploaded-art.mjs';
 import {ArtStyles} from './art-styles.mjs';
 import {FrameStudio,FRAME_LAYOUTS} from './frame-studio.mjs';
@@ -65,7 +68,15 @@ export function createStudio(options = {}) {
   const printing=new PrintStudio(store,official,borders);
   const printHistory=new PrintHistory(store,borders);
   const nativeCutter=options.nativeCutter??windowsPortrait(root);
-  const production=new Production(store,nativeCutter);
+  const preferences=new ProductionSettings(store);
+  const production=new Production(store,nativeCutter,preferences);
+  const listPrinters=options.listPrinters??windowsPrinters;
+  const spool=new SpoolJobs(store,preferences,listPrinters,options.submitPrint??((config,source,page)=>windowsPrint(root,config,source,page)),
+    config=>windowsPrintJob(root,config));
+  const calibration=new Calibration(store,production,preferences,async(input,output)=>{
+    const {stdout}=await run(runner.python,[path.join(root,'studio/print_deck.py'),input,output],{timeout:30000,maxBuffer:1000000});
+    return JSON.parse(stdout).pages;
+  });
   const checkedCutFiles=new Map();
   const publicMode=Boolean((options.accessEnvironment||process.env).CARD_STUDIO_PUBLIC_URL);
   const framePreview=new DeckFramePreview(store,root,frames,borders,{python:runner.python});
@@ -96,6 +107,7 @@ export function createStudio(options = {}) {
   }
   async function savedPrintExport(exportId){
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(exportId))throw new HttpError(404,'Print export not found.');
+    exportId=calibration.artifactForRun(exportId);
     const directory=path.join(store.directory,'exports'),input=path.join(directory,exportId+'.json');
     if(!fs.existsSync(input))throw new HttpError(404,'Print export not found.');
     const saved=JSON.parse(fs.readFileSync(input,'utf8')),filename=path.join(directory,exportId+(saved.plan?.packaging==='per_page'?'.zip':'.pdf'));
@@ -240,12 +252,90 @@ export function createStudio(options = {}) {
       if(!['GET','HEAD'].includes(req.method)) {
         if(req.headers['x-studio-token']!==token || (req.headers.origin && req.headers.origin!==url.origin))throw new HttpError(403,'Refresh the app before making changes.');
       }
+      if(parts[0]==='api'&&parts[1]==='calibration'){
+        const [,,action,artifact,pageNumber]=parts;
+        if(action==='pdf'&&parts.length===5&&req.method==='GET'&&!publicMode){
+          const row=calibration.row(artifact),original=await savedPrintExport(artifact);
+          if(await artifactHash(original.filename)!==row.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
+          const page=original.saved.pages.find(p=>String(p.number)===pageNumber);
+          if(!page)throw new HttpError(404,'Calibration page is unavailable.');
+          return file(res,original.filename,url.searchParams.has('download')?page.name:null,page,req.headers.range||'');
+        }
+        if(req.method!=='POST')throw new HttpError(404,'Calibration action not found.');
+        requireLocalProduction(req,url.origin,publicMode);
+        const request=await body(req,16000);
+        if(action==='history'&&parts.length===3)return send(res,200,calibration.history());
+        if(action==='prepare'&&parts.length===3)return send(res,200,await calibration.prepare(request));
+        if(action==='open'&&parts.length===4)return send(res,200,calibration.result(artifact));
+        if(action==='measure'&&parts.length===4)return send(res,200,calibration.record(artifact,request));
+        if(action==='archive'&&parts.length===4)return send(res,200,calibration.archive(artifact));
+        if(action==='test'&&parts.length===4){
+          const record=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
+          if(!saved.plan.sheets.length||!saved.plan.settings.native)throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
+          if(await artifactHash(filename)!==record.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
+          return send(res,200,{batch_id:calibration.run(artifact,saved,request.newAttempt===true)});
+        }
+        if(action==='qualify'&&parts.length===4){
+          const row=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
+          if(!['single','layout','maximum'].includes(row.kind)||saved.plan.count!==saved.plan.capacity||
+            !saved.plan.settings.native||await artifactHash(filename)!==row.artifact_hash)
+            throw new HttpError(409,'Qualification requires a complete immutable native cutter test sheet.');
+          return send(res,200,production.saveValidation(saved.plan,request,{guided:true}));
+        }
+        if(action==='print'&&parts.length===5){
+          if(request.confirm!==true)throw new HttpError(409,'Confirm that the printer is loaded with the calibration sheet.');
+          const row=calibration.row(artifact),original=await savedPrintExport(artifact);
+          if(await artifactHash(original.filename)!==row.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
+          const {saved,filename}=original,page=Number(pageNumber);
+          return send(res,200,await spool.print(artifact,page,{plan:saved.plan,filename,
+            member:saved.pages.find(p=>p.number===page),confirmRetry:request.confirmRetry}));
+        }
+        throw new HttpError(404,'Calibration action not found.');
+      }
       if(parts[0]==='api'&&parts[1]==='production'){
         const [,,action,batchId,sheetNumber]=parts;
         if(req.method==='POST')requireLocalProduction(req,url.origin,publicMode);
+        if(parts.length===3&&req.method==='POST'&&['preferences','preferences-save','preferences-import','trust','blade-test','blade-observed','hardware','capture-driver','diagnostics'].includes(action)){
+          const request=await body(req,80000);
+          if(action==='preferences')return send(res,200,preferences.read());
+          if(action==='preferences-save')return send(res,200,preferences.update(request));
+          if(action==='preferences-import')return send(res,200,preferences.migrate(request));
+          if(action==='trust')return send(res,200,production.trustCutter(request));
+          if(action==='blade-test')return send(res,200,await production.testBlade(request));
+          if(action==='blade-observed')return send(res,200,production.recordBlade(request));
+          if(action==='diagnostics'){
+            const saved=preferences.read(),firmware=saved.cutter?.firmware,device=saved.cutter?.id?.slice(0,8);
+            return send(res,200,{version:saved.version,platform:process.platform,firmware,device,
+              cutter:production.activeNative?'busy':production.lastProbe?.status??'unchecked',
+              printDriver:saved.printerDriver,bladeBenchChecked:saved.cutter?.bladeChecked===true,
+              native:store.all('SELECT firmware,protocol,mode,path_count,status,changed_at FROM cut_native_jobs ORDER BY id DESC LIMIT 35'),
+              events:store.all("SELECT event,time FROM cut_events WHERE event LIKE 'native-%' ORDER BY event_id DESC LIMIT 40"),
+              printing:store.all('SELECT status,page,created FROM cut_print_jobs ORDER BY rowid DESC LIMIT 25')});
+          }
+          if(action==='capture-driver'){
+            const native=preferences.read(),queue=(await listPrinters()).find(q=>q.name===native.queue&&q.driver===native.printerDriver);
+            if(!queue||request.confirm!==true||!Object.hasOwn(native.materials,request.material))
+              throw new HttpError(409,'Choose a material and verify the saved printer before capturing its driver settings.');
+            return send(res,200,preferences.saveDriverPreset(request.material,queue,await captureWindowsPrinter(root,queue.name)));
+          }
+          const [printers,cutter]=await Promise.allSettled([listPrinters(),nativeCutter.discover()]);
+          const queues=printers.value??[],devices=cutter.value?.devices??[];
+          let saved=preferences.read();
+          if(!saved.queue&&!saved.unreadable){
+            const expected=queues.filter(q=>/ET[- ]?2900/i.test(q.name+' '+q.driver));
+            if(expected.length===1)saved=preferences.setPrinter(expected[0]);
+          }
+          if(request.queue!==undefined){
+            const selected=queues.find(q=>q.name===request.queue);
+            if(!selected)throw new HttpError(409,'The selected Windows print queue is unavailable.');
+            saved=preferences.setPrinter(selected,request.confirmDriver===true);
+          }
+          return send(res,200,{saved,printers:queues,devices,printError:printers.reason?.message,cutterError:cutter.reason?.message,
+            nativeStatus:production.activeNative?'busy':production.lastProbe?.status??null});
+        }
         if(action==='printers'&&parts.length===3&&req.method==='POST'){
           await body(req);
-          return send(res,200,{printers:await windowsPrinters()});
+          return send(res,200,{printers:await listPrinters()});
         }
         if(action==='devices'&&parts.length===3&&req.method==='POST'){
           await body(req);
@@ -261,8 +351,23 @@ export function createStudio(options = {}) {
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           const nativeConfigured=Boolean(saved.plan.settings.native);
-          return send(res,200,{...batch,...printDownloadInfo(batchId,saved),nativeBench:batch.nativeBench&&!publicMode,
-            nativeConfigured,nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
+          const trusted=preferences.read().cutter;
+          const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
+          const calibrationKind=saved.plan.diagnostic??null;
+          const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
+          return send(res,200,{...batch,sheets,calibrationKind,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
+            nativeConfigured,requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
+            nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
+        }
+        if(['print','print-status'].includes(action)&&parts.length===5&&req.method==='POST'){
+          const request=await body(req),number=Number(sheetNumber),sheet=production.sheet(batchId,number);
+          if(request.confirm!==true||!['front','back'].includes(request.side)||!['export-ready','reprinted'].includes(sheet.state))
+            throw new HttpError(409,'Confirm printing the current sheet or request an explicit reprint.');
+          const page=request.side==='front'?sheet.front:sheet.back;
+          const {saved,filename}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(action==='print-status')return send(res,200,await spool.status(batchId,page,saved.plan.profile.printer,request.cancel===true));
+          return send(res,200,await spool.print(batchId,page,{plan:saved.plan,filename,member:saved.pages?.find(p=>p.number===page),
+            confirmRetry:request.confirmRetry}));
         }
         if(action==='paths'&&parts.length===5&&req.method==='GET'){
           const sheet=production.sheet(batchId,Number(sheetNumber));
@@ -286,12 +391,13 @@ export function createStudio(options = {}) {
           if(action==='native-cancel')return send(res,200,production.cancelNative(batchId,n,request.confirm));
           if(action==='native-inspect')return send(res,200,production.measureNative(batchId,n,request));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(saved.plan.diagnostic==='registration'&&request.mode!=='scan')throw new HttpError(409,'This artifact is for optical registration only.');
           const job=makeNativeJob(saved.plan,n,simulationJob(saved.plan,n));
           return send(res,202,production.beginNative(batchId,n,request,job));
         }
         throw new HttpError(404,'Production action not found.');
       }
-      if(url.pathname==='/api/bootstrap' && req.method==='GET')return send(res,200,{token,thumbnail_assets:true,print_download_links:true,print_page_links:true,frame_queue:true,border_revision:Number(store.get("SELECT value FROM settings WHERE key='border_revision'")?.value||1),codex:status,paused:queue.paused,concurrency:queue.concurrency,provider_concurrency:queue.providerConcurrency,cooldown_until:null,provider_cooldowns:queue.cooldownStatus(),styles_enabled:true,artwork_library_enabled:true,image_providers:imageProviderStatus(),default_style:fs.readFileSync(path.join(root,'studio/default-style.txt'),'utf8')});
+      if(url.pathname==='/api/bootstrap' && req.method==='GET')return send(res,200,{token,production_settings:!publicMode,thumbnail_assets:true,print_download_links:true,print_page_links:true,frame_queue:true,border_revision:Number(store.get("SELECT value FROM settings WHERE key='border_revision'")?.value||1),codex:status,paused:queue.paused,concurrency:queue.concurrency,provider_concurrency:queue.providerConcurrency,cooldown_until:null,provider_cooldowns:queue.cooldownStatus(),styles_enabled:true,artwork_library_enabled:true,image_providers:imageProviderStatus(),default_style:fs.readFileSync(path.join(root,'studio/default-style.txt'),'utf8')});
       if(parts[0]==='api'&&parts[1]==='quality-refresh'&&parts[3]==='retry'&&req.method==='POST'){await body(req);return send(res,200,quality.retry(parts[2]));}
       if(url.pathname==='/api/quality-refresh'){
         if(req.method==='GET')return send(res,200,quality.list());
@@ -541,7 +647,7 @@ export function createStudio(options = {}) {
         const originalName=path.basename(filename);if(['image','frame','back-image','back-frame','thumb','back-thumb'].includes(parts[2]))filename=await borders.image(version,{back:parts[2].startsWith('back-'),frame:parts[2].endsWith('frame'),thumbnail:parts[2].endsWith('thumb')});
         return file(res,filename,url.searchParams.has('download') ? originalName : undefined);
       }
-      if(req.method==='GET' && ['/','/app.js','/official-printings.js','/print-studio.js','/print-cut.js','/analysis.js','/scenes.js','/frame-editor.js','/style-studio.js','/chat.js','/chat.css','/style.css'].includes(url.pathname))return file(res,path.join(root,'studio/public',url.pathname==='/'?'index.html':url.pathname.slice(1)));
+      if(req.method==='GET' && ['/','/app.js','/official-printings.js','/print-studio.js','/print-cut.js','/production-settings.js','/analysis.js','/scenes.js','/frame-editor.js','/style-studio.js','/chat.js','/chat.css','/style.css'].includes(url.pathname))return file(res,path.join(root,'studio/public',url.pathname==='/'?'index.html':url.pathname.slice(1)));
       throw new HttpError(404,'Not found.');
     } catch(e){if(!res.headersSent)send(res,e.status || 400,{error:e.message || 'Request failed.',...(e.details?{details:e.details}:{})});else res.end();}
   });

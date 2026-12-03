@@ -267,3 +267,12 @@ button.connection-pill{padding:7px 11px;border-radius:20px;background:#f6e6dc;co
   .cut-active>#print-download,.cut-active>.form-actions{order:2}
   .cut-active.cut-preview-expanded>#print-preview{position:fixed}
 }
+.production-settings-page{display:grid;gap:18px;min-width:0}
+.production-settings-page header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.production-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
+.production-settings-grid section,.calibration-artifact{display:grid;gap:10px;min-width:0}
+.production-settings-page h1,.production-settings-page h2,.production-settings-page h3,.production-settings-page p{margin:0}
+.production-settings-page .compact-panel{padding:16px}
+.calibration-artifact iframe{width:100%;min-height:420px;border:1px solid var(--line);border-radius:8px}
+.calibration-pages div,.calibration-history-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-block:5px}
+.cut-sheet-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}

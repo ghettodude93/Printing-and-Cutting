@@ -25,7 +25,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("Card Studio")]
 [assembly: AssemblyProduct("Card Studio")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0-portrait4.3+$revision")]
+[assembly: AssemblyInformationalVersion("1.0.0-portrait4.4+$revision")]
 "@ | Set-Content -Encoding ascii -LiteralPath $version
     $arguments = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/reference:System.Windows.Forms.dll',
         '/reference:System.Drawing.dll', "/out:$executable", (Join-Path $PSScriptRoot 'Launcher.cs'), $version)

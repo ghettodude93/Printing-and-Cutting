@@ -249,7 +249,7 @@ class CutPage(list):
         self.side = layout['side']
         for card in layout['cards']:
             entry = entries[card['entry']]
-            path = entry['back_path'] if card['face'] == 'back' and layout['source_back'] else entry['image_path']
+            path = entry.get('back_path') if card['face'] == 'back' and layout['source_back'] else entry.get('image_path')
             self.append((card, {'image_path': path if card['available'] else None}))
 
 
@@ -264,6 +264,8 @@ def draw_page(pdf, page, reverse, p, prepared):
         draw_calibration(pdf, p)
     elif p.get('mode') == 'cut' and page.proof:
         draw_cut_proof(pdf, page, p)
+    elif p.get('diagnostic'):
+        draw_diagnostic_sheet(pdf, page, p)
     elif p.get('mode') == 'cut':
         draw_cut_sheet(pdf, page, p, prepared)
     else:
@@ -290,6 +292,28 @@ def draw_cut_proof(pdf, page, p):
             mid_x, mid_y = (left + right) / 2, (top + bottom) / 2
             pdf.line(left, mid_y, right, mid_y)
             pdf.line(mid_x, bottom, mid_x, top)
+    pdf.showPage()
+
+
+def draw_diagnostic_sheet(pdf, page, p):
+    height = p['height']
+    for mark in page.marks:
+        pdf.rect(mark['x'] * mm, (height - mark['y'] - mark['h']) * mm,
+                 mark['w'] * mm, mark['h'] * mm, stroke=0, fill=1)
+    pdf.setLineWidth(.35)
+    pdf.setFont('Helvetica', 8)
+    if p['diagnostic'] != 'registration':
+        for i, (card, _) in enumerate(page, 1):
+            r = card['trim']
+            x, y = r['x'] * mm, (height - r['y'] - r['h']) * mm
+            w, h = r['w'] * mm, r['h'] * mm
+            pdf.roundRect(x, y, w, h, p['radius'] * mm, fill=0)
+            cx, cy = x + w / 2, y + h / 2
+            pdf.line(cx - 4 * mm, cy, cx + 4 * mm, cy)
+            pdf.line(cx, cy - 4 * mm, cx, cy + 4 * mm)
+            pdf.drawString(x + 4 * mm, cy + 6 * mm, str(i))
+    pdf.drawCentredString(p['width'] * mm / 2, (height - p['printable']['y'] - 5) * mm,
+                         'Card Studio calibration | 100% size')
     pdf.showPage()
 
 

@@ -64,7 +64,8 @@ function settingsOf(s){
   if(s.cut_native===true){
     if(!isDeviceId(profile.cutter)||!profile.firmware)throw Error('Probe the Portrait 4 first to record its USB identity and firmware.');
     config.native={protocol:PORTRAIT_PROTOCOL,...nativeTool({force:Number(s.cut_native_force??10),
-      speed:Number(s.cut_native_speed??4),passes:Number(s.cut_native_passes??1)})};
+      speed:Number(s.cut_native_speed??4),passes:Number(s.cut_native_passes??1),
+      ...(s.cut_native_depth!==undefined?{depth:Number(s.cut_native_depth)}:{})})};
   }
   return config;
 }

@@ -1,5 +1,7 @@
 # Card Studio Phase 3
 
+See the [current production and calibration guide](print-cut-production.md) for Settings, the Calibration Center, native printing and AutoBlade.
+
 ## Install or upgrade on Windows
 
 Double-click the **Card Studio Setup** executable published by the Windows build. Setup uses an internet connection on first install to fetch the exact source revision from the authorized fork. It verifies the archive against the build checksum. Node.js, Python, the pinned Python packages, the launcher and the USB helper are included in setup. Windows 11 x64 and the existing printer and cutter drivers remain prerequisites.

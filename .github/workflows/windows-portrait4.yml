@@ -35,9 +35,12 @@ jobs:
         shell: pwsh
         run: |
           $env:CARDFORGE_PYTHON = (Get-Command python).Source
-          node --test --test-isolation=none studio/tests/print-cut.test.mjs studio/tests/print-selection.test.mjs studio/tests/print-studio.test.mjs studio/tests/portrait4.test.mjs studio/tests/interface.test.mjs studio/tests/live-updates.test.mjs
+          node --test --test-isolation=none studio/tests/print-cut.test.mjs studio/tests/print-selection.test.mjs studio/tests/print-studio.test.mjs studio/tests/portrait4.test.mjs studio/tests/interface.test.mjs studio/tests/live-updates.test.mjs studio/tests/production-settings.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_print_export.py -v
+      - name: Verify exact-size Windows PDF rendering
+        shell: pwsh
+        run: ./deploy/windows/Test-Printing.ps1 -Python (Get-Command python).Source -Directory (Join-Path $env:RUNNER_TEMP 'card-studio-proof')
       - name: Build and smoke test the launcher
         shell: pwsh
         run: |

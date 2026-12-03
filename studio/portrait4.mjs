@@ -10,6 +10,7 @@ export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(va
 const run=promisify(execFile);
 const esc=Buffer.from([27,5]);
 const init=Buffer.from([27,4]);
+const queryTool=Buffer.from([27,21]);
 const mm=value=>Math.round(value*20);
 const frame=(...commands)=>Buffer.from(commands.join('\x03')+'\x03','ascii');
 const hasFirmware=value=>typeof value==='string'&&value.length<=72&&
@@ -34,10 +35,11 @@ export class ReplyFrames {
   get pending(){return this.#ready.length>0||this.#pending.length>0;}
 }
 
-export function nativeTool({force=10,speed=4,passes=1}={}){
+export function nativeTool({force=10,speed=4,passes=1,depth}={}){
   if(!Number.isInteger(force)||force<1||force>20||!Number.isInteger(speed)||speed<1||speed>10||
     !Number.isInteger(passes)||passes<1||passes>2)throw Error('Portrait 4 force must be 1–20, speed 1–10 and passes 1–2.');
-  return {force,speed,passes};
+  if(depth!==undefined&&(!Number.isInteger(depth)||depth<1||depth>10))throw Error('AutoBlade depth must be 1–10.');
+  return depth===undefined?{force,speed,passes}:{force,speed,passes,depth};
 }
 
 export function makeNativeJob(plan,sheetNumber,job){
@@ -175,7 +177,26 @@ export class PortraitProtocol{
     }while(performance.now()<end);
     throw Error('Portrait 4 did not return to ready.');
   }
-  async register(job,scanOnly=false){
+  async adjustBlade(job){
+    const {depth}=nativeTool(job.tool);
+    if(!depth||!/^portrait 4 v1\.05$/i.test(job.firmware))throw Error('Automatic blade depth is available for the Portrait 4 V1.05 bench check.');
+    if(await this.status()!=='ready')throw Error('Load the mat and check that the cutter is ready for blade adjustment.');
+    await this.#write(queryTool);
+    const tool=(await this.#reply(this.replyMs)).trim();
+    if(!/^2(?:,0)?$/.test(tool))throw Error('The cutter did not identify an AutoBlade in the first carriage.');
+    await this.#write(frame(`TF${depth},1`));
+    if(!await this.waitReady(true))throw Error('The cutter did not report blade adjustment movement. Check the depth indicator before proceeding.');
+    return {commandedDepth:depth,depthReadback:false};
+  }
+  async checkBlade(job){
+    if(await this.firmware()!==job.firmware)throw Error('The cutter firmware differs from the saved settings.');
+    if(await this.status()!=='ready')throw Error('The Portrait 4 must be ready with the mat loaded.');
+    await this.#write(init);
+    if(await this.firmware()!==job.firmware)throw Error('The cutter firmware changed during initialization.');
+    await this.#write(frame('TG11','FN0','TB50,0','\\0,0','Z6096,4318'));
+    return this.adjustBlade(job);
+  }
+  async register(job,scanOnly=false,onAdjustment=()=>{},onScan=()=>{}){
     this.#registeredJob=null;
     const firmware=await this.firmware();
     if(firmware!==job.firmware)throw Error('The cutter firmware differs from the saved batch profile.');
@@ -187,8 +208,13 @@ export class PortraitProtocol{
       const {force,speed}=job.tool;
       await this.#write(frame(`FX${force},1`,'TJ0',`!${speed},1`,'FC0,1,1','FE0,1',
         'FF1,0,1','FF1,1,1',`FX${force},1`,'TJ3','FC18,1,1'));
+      if(job.tool.depth!==undefined){
+        onAdjustment();
+        await this.adjustBlade(job);
+      }
     }
     if(await this.status()!=='ready')throw Error('Portrait 4 did not report ready after setup.');
+    onScan();
     await this.#write(frame('TB50,0','TB99','TB52,2',job.compact?'TB51,200':'TB51,400','TB53,10','TB55,1'));
     // Window from the source's Portrait model optical approach: 15.9 - 10 mm
     // down-page, and 15.9 - 10 - 30 mm on the carriage axis.

@@ -192,10 +192,11 @@ internal static class PortraitUsb
     private static void Reply(string line) { Console.WriteLine(line); Console.Out.Flush(); }
     private static bool Allowed(byte[] bytes)
     {
-        if (bytes.Length==2 && bytes[0]==27 && (bytes[1]==4 || bytes[1]==5)) return true;
+        if (bytes.Length==2 && bytes[0]==27 && (bytes[1]==4 || bytes[1]==5 || bytes[1]==21)) return true;
         if (bytes.Length==0 || bytes.Length>1024 || bytes[bytes.Length-1]!=3) return false;
         foreach (var value in bytes) if (value!=3 && (value<32 || value>126)) return false;
         var commands = Encoding.ASCII.GetString(bytes,0,bytes.Length-1).Split((char)3);
+        if (commands.Length==1 && Regex.IsMatch(commands[0],@"\ATF(?:[1-9]|10),1\z")) return true;
         foreach (string command in commands)
         {
             if (Regex.IsMatch(command,@"\A(?:FG|TG11|FN0|TB50,0|\\0,0|Z6096,4318|FX(?:[1-9]|1[0-9]|20),1|TJ[03]|!(?:[1-9]|10),1|FC(?:0|18),1,1|FE0,1|FF1,[01],1|TB99|TB52,2|TB51,(?:200|400)|TB53,10|TB55,1|TB123,(?:(?:4952,3682|5304,3564),118,-482|(?:5188,3918|5540,3800),0,-600))\z"))
@@ -217,6 +218,9 @@ internal static class PortraitUsb
                 if (!Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113f#example") ||
                     Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113fa#example") ||
                     !Allowed(Encoding.ASCII.GetBytes("FG\x03")) || Allowed(Encoding.ASCII.GetBytes("FY1\x03")) ||
+                    !Allowed(new byte[]{27,21}) || !Allowed(Encoding.ASCII.GetBytes("TF5,1\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("TF11,1\x03")) || Allowed(Encoding.ASCII.GetBytes("TF5,2\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("TF5,1\x03M1,1\x03")) ||
                     !Allowed(Encoding.ASCII.GetBytes("TB123,4952,3682,118,-482\x03")) ||
                     !Allowed(Encoding.ASCII.GetBytes("TB123,5188,3918,0,-600\x03")) ||
                     Allowed(Encoding.ASCII.GetBytes("D5541,3918\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
