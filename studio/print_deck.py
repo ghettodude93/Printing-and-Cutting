@@ -312,8 +312,10 @@ def draw_diagnostic_sheet(pdf, page, p):
             pdf.line(cx - 4 * mm, cy, cx + 4 * mm, cy)
             pdf.line(cx, cy - 4 * mm, cx, cy + 4 * mm)
             pdf.drawString(x + 4 * mm, cy + 6 * mm, str(i))
-    pdf.drawCentredString(p['width'] * mm / 2, (height - p['printable']['y'] - 5) * mm,
-                         'Card Studio calibration | 100% size')
+    # Keep the leading scan strip free of all ink except the two registration marks.
+    if p['diagnostic'] != 'popout-wide-sheet':
+        pdf.drawCentredString(p['width'] * mm / 2, (height - p['printable']['y'] - 5) * mm,
+                             'Card Studio calibration | 100% size')
     pdf.showPage()
 
 

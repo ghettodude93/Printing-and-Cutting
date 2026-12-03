@@ -99,7 +99,7 @@ export class Calibration {
       // The hardware entry point accepts only a scan for this artifact.
       plan.pages[0].cards=[];
     }
-    const revision=fingerprint({renderer:1,kind,material,plan:{...plan,validation:null}});
+    const revision=fingerprint({renderer:popOutWide?2:1,kind,material,plan:{...plan,validation:null}});
     if(this.pending.has(revision))return this.pending.get(revision);
     const previous=this.store.get('SELECT id FROM calibration_artifacts WHERE revision_hash=?',revision);
     if(previous){
