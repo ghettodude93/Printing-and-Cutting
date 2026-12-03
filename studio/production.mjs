@@ -171,12 +171,13 @@ export class Production{
     },{immediate:true});
   }
 
-  async probe(device){
+  async probe(device,{popOut=false}={}){
     if(this.closing||!isDeviceId(device)||!this.native?.available)throw Error('Select an available Portrait 4 interface.');
     if(this.activeNative||this.probeAbort||this.locked)throw Error('A cutter operation is already running.');
     const abort=new AbortController();
     this.probeAbort=abort;
     try{
+      if(popOut)return await this.native.probePopOut(device,abort.signal);
       return await this.native.session(device,abort.signal,async protocol=>{
         const firmware=await protocol.firmware(),status=await protocol.status();
         this.lastProbe={device,firmware,status};

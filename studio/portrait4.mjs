@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
+import {POP_OUT_PROFILE,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const PORTRAIT_PROTOCOL='portrait4-usbprint-type2-v1';
 export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
@@ -82,8 +83,8 @@ export function makeNativeJob(plan,sheetNumber,job){
 class UsbHelperSession{
   #pending=null;
   #stopped=false;
-  constructor(helper,id,signal){
-    this.child=spawn(helper,['session',id],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+  constructor(helper,id,signal,action='session'){
+    this.child=spawn(helper,[action,id],{windowsHide:true,stdio:['pipe','pipe','ignore']});
     this.exit=new Promise(resolve=>this.child.once('close',resolve));
     this.lines=createInterface({input:this.child.stdout});
     this.lines.on('line',line=>{
@@ -136,8 +137,9 @@ class UsbHelperSession{
 export class PortraitProtocol{
   #reader=new ReplyFrames();
   #registeredJob=null;
-  constructor(link,signal,{replyMs=2500,scanMs=60000,moveMs=30000,pollMs=300}={}){
-    Object.assign(this,{link,signal,replyMs,scanMs,moveMs,pollMs});
+  #registeredPopOut=null;
+  constructor(link,signal,{replyMs=2500,scanMs=60000,moveMs=30000,pollMs=300,popOutMoveMs=150000}={}){
+    Object.assign(this,{link,signal,replyMs,scanMs,moveMs,pollMs,popOutMoveMs});
   }
   async #reply(timeout){
     const end=performance.now()+timeout;
@@ -161,14 +163,31 @@ export class PortraitProtocol{
     if(!hasFirmware(reply))throw Error('Unrecognized Portrait 4 firmware response '+JSON.stringify(reply)+'.');
     return reply;
   }
+  async probePopOut(){
+    await this.#write(frame('FG'));
+    const end=performance.now()+this.replyMs;
+    let firmware;
+    for(let remaining=8;remaining>0&&performance.now()<end;remaining--){
+      const reply=await this.#reply(Math.max(1,end-performance.now()));
+      if(/^Portrait 4 V\d+\.\d+$/i.test(reply.trim())){firmware=reply.trim();break;}
+      if(!['0','1','2'].includes(reply))throw Error('Unexpected response during the Portrait 4 pipe probe.');
+    }
+    if(!firmware)throw Error('The Portrait 4 pipe probe did not receive a firmware reply.');
+    // Startup may send a bare status before the firmware or in the same transfer.
+    for(let remaining=8;this.#reader.pending;remaining--){
+      if(!remaining||!['0','1','2'].includes(await this.#reply(Math.max(1,end-performance.now()))))
+        throw Error('Unexpected queued response during the Portrait 4 pipe probe.');
+    }
+    return {firmware,status:await this.status()};
+  }
   async status(){
     await this.#write(esc);
     const response=await this.#reply(this.replyMs);
     if(!['0','1','2'].includes(response))throw Error('Unexpected Portrait 4 readiness response '+JSON.stringify(response)+'.');
     return {0:'ready',1:'moving',2:'unloaded'}[response];
   }
-  async waitReady(motionRequired=false){
-    const end=performance.now()+this.moveMs;
+  async waitReady(motionRequired=false,timeout=this.moveMs){
+    const end=performance.now()+timeout;
     let moved=false;
     do{
       const status=await this.status();
@@ -200,6 +219,7 @@ export class PortraitProtocol{
   }
   async register(job,scanOnly=false,onAdjustment=()=>{},onScan=()=>{}){
     this.#registeredJob=null;
+    this.#registeredPopOut=null;
     if(isMatless(job))throw Error(MATLESS_PROTOCOL_PENDING);
     const firmware=await this.firmware();
     if(firmware!==job.firmware)throw Error('The cutter firmware differs from the saved batch profile.');
@@ -251,22 +271,104 @@ export class PortraitProtocol{
     // must require inspection even with an observed moving-to-ready transition.
     return {observed:true};
   }
+
+  async registerPopOut(job,scanOnly=false){
+    this.#registeredJob=null;
+    this.#registeredPopOut=null;
+    const {id,firmware,tool,span,search}=POP_OUT_PROFILE;
+    if(job.profile!==id||job.firmware!==firmware||Object.keys(tool).some(key=>job.tool?.[key]!==tool[key]))
+      throw Error('Pop Out requires the captured Portrait 4 V1.05 registration and tool profile.');
+    const packets=compilePopOutPaths(job.paths);
+    const observed=await this.probePopOut();
+    if(observed.firmware!==firmware||observed.status!=='ready')
+      throw Error('Check the captured Portrait 4 firmware and load the matching Letter specimen.');
+    await this.#write(frame('TG0','FN0','TB50,0','TR0,1'));
+    await this.#write(frame('TB99','TB52,2','TB51,400','TB53,10','TB55,1','APS',`TB123,${span},${search}`));
+    // The scanner produces its own padded reply while ENQ status is polled.
+    // This write follows the scan command even if that reply has already arrived.
+    this.signal.throwIfAborted();
+    await this.link.write(frame('TB99'));
+    const end=performance.now()+this.scanMs;
+    let registration;
+    while(performance.now()<end){
+      this.signal.throwIfAborted();
+      await this.link.write(esc);
+      let status;
+      while(status===undefined){
+        const reply=await this.#reply(Math.min(this.replyMs,Math.max(1,end-performance.now())));
+        if(reply==='0'||reply==='1')status=reply;
+        else if((reply==='    0'||reply==='    1')&&registration===undefined)registration=reply;
+        else throw Error('Unexpected Pop Out registration or readiness reply.');
+      }
+      // Retain any coalesced scan result after the bare status in this transfer.
+      for(let extra=this.#reader.next();extra!==undefined;extra=this.#reader.next()){
+        if((extra!=='    0'&&extra!=='    1')||registration!==undefined)
+          throw Error('Ambiguous additional Pop Out registration reply.');
+        registration=extra;
+      }
+      if(registration==='    1')return false;
+      if(registration==='    0'&&status==='0'&&!this.#reader.pending){
+        // Obtain a fresh readiness reply after the scan acknowledgement.
+        if(await this.status()!=='ready')throw Error('Portrait 4 was not ready after Pop Out registration.');
+        if(!scanOnly)this.#registeredPopOut={job,packets};
+        return true;
+      }
+      await delay(this.pollMs,undefined,{signal:this.signal});
+    }
+    throw Error('Pop Out registration did not return a recognized result before its deadline.');
+  }
+
+  async cutPopOut(job){
+    if(this.#registeredPopOut?.job!==job)throw Error('This Pop Out job requires a successful optical registration.');
+    const {packets}=this.#registeredPopOut;
+    this.#registeredPopOut=null;
+    if(await this.status()!=='ready')throw Error('Portrait 4 is not ready for the registered Pop Out job.');
+    await this.#write(frame('\\0,0',`Z${POP_OUT_PROFILE.bounds}`,'FX20,TJ0'));
+    await this.#write(frame('!3','FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
+    await this.#write(frame('!3','FC18','TF5,1'));
+    await this.waitReady();
+    for(const packet of packets)await this.#write(packet);
+    if(!await this.waitReady(true,this.popOutMoveMs))return {observed:false};
+    await this.#write(frame('TB0'));
+    await this.waitReady();
+    await this.#write(frame('L0'));
+    await this.waitReady();
+    await this.#write(frame('\\0,0','M0,0','TR0,0','FN0','TB50,0'));
+    await this.waitReady();
+    return {observed:true};
+  }
 }
 
 export function windowsPortrait(root,env=process.env){
   const helper=[env.CARD_STUDIO_PORTRAIT_HELPER,path.join(root,'runtime','PortraitUsb.exe'),
     path.join(root,'output','windows','PortraitUsb.exe')].filter(Boolean).find(file=>path.isAbsolute(file)&&fs.existsSync(file));
   const available=process.platform==='win32'&&Boolean(helper);
+  async function list(action){
+    if(!available)return [];
+    const {stdout}=await run(helper,[action],{windowsHide:true,timeout:5000,maxBuffer:4000});
+    const [, ...ids]=stdout.trim().split(' ');
+    if(!/^OK(?: |\r?\n)/.test(stdout)||!ids.every(isDeviceId))throw Error('Portrait 4 USB discovery returned an invalid response.');
+    return ids.map(id=>({id,model:'Silhouette Portrait 4'}));
+  }
   return {
     available,bench:available&&env.CARD_STUDIO_PORTRAIT_BENCH==='1',
     async discover(){
       if(!available)return {devices:[],bench:false,message:'Build or install the Card Studio Windows USB helper to use native Portrait 4 controls.'};
-      const {stdout}=await run(helper,['list'],{windowsHide:true,timeout:5000,maxBuffer:4000});
-      const [, ...ids]=stdout.trim().split(' ');
-      if(!/^OK(?: |\r?\n)/.test(stdout)||!ids.every(isDeviceId))throw Error('Portrait 4 USBPRINT discovery returned an invalid response.');
-      return {devices:ids.map(id=>({id,model:'Silhouette Portrait 4'})),bench:this.bench,
-        message:ids.length?'Portrait 4 USBPRINT interface detected. Probe to check firmware and readiness.':
+      const devices=await list('list');
+      return {devices,bench:this.bench,
+        message:devices.length?'Portrait 4 USBPRINT interface detected. Probe to check firmware and readiness.':
           'No Portrait 4 USBPRINT interface detected. Connect the cutter by USB and close other cutter applications.'};
+    },
+    discoverPopOut(){return list('list-popout');},
+    async probePopOut(device,signal){
+      if(!available||!isDeviceId(device))throw Error('Select a supported Portrait 4 Pop Out USB interface.');
+      signal.throwIfAborted();
+      const link=new UsbHelperSession(helper,device,signal,'probe-popout');
+      try{
+        await link.open();
+        const protocol=new PortraitProtocol(link,signal);
+        return {device,...await protocol.probePopOut()};
+      }finally{await link.close();}
     },
     async session(device,signal,work){
       if(!available||!isDeviceId(device))throw Error('Select a supported Portrait 4 USB interface.');

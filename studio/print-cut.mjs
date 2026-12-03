@@ -3,6 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
+import {compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -320,6 +321,18 @@ export function simulationJob(plan,number){
   if(plan.schema!==SCHEMA||!sheet?.mat_trims?.length)throw Error('The stored sheet cannot be used for this simulation.');
   const registration=plan.settings.registration;
   return {schema:SCHEMA,registration,sheet:number,paths:sheet.mat_trims.map(trim=>cutPolyline(trim,plan.radius))};
+}
+
+export function checkPopOutSheetPaths(plan,number){
+  const sheet=plan.sheets.find(s=>s.number===number),reg=plan.settings.registration;
+  if(plan.schema!==SCHEMA||!isMatless(plan)||reg?.id!=='type-2-matless-letter-proof-v1'||!sheet?.sheet_trims?.length)
+    throw Error('The saved sheet is not a Letter Pop Out proof.');
+  // Compare saved trim geometry with the captured envelope in nominal
+  // print-relative coordinates. This is not a qualified scan origin.
+  const points=sheet.sheet_trims.map(trim=>cutPolyline(trim,plan.radius).map(([x,y])=>
+    [Math.round((y-reg.inset)*20),Math.round((x-reg.inset)*20)]));
+  const packets=compilePopOutPaths(points);
+  return {paths:points.length,packetCount:packets.length};
 }
 
 function findLayout(base,input,selection,target,records,allowAlternative){

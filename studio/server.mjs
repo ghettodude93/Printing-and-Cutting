@@ -17,7 +17,7 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {planCut,fingerprint,simulationJob} from './print-cut.mjs';
+import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
@@ -344,9 +344,13 @@ export function createStudio(options = {}) {
           await body(req);
           return send(res,200,await nativeCutter.discover());
         }
-        if(action==='probe'&&parts.length===3&&req.method==='POST'){
+        if(action==='popout-devices'&&parts.length===3&&req.method==='POST'){
+          await body(req);
+          return send(res,200,{devices:await nativeCutter.discoverPopOut()});
+        }
+        if(['probe','popout-probe'].includes(action)&&parts.length===3&&req.method==='POST'){
           const {device}=await body(req);
-          return send(res,200,await production.probe(device));
+          return send(res,200,await production.probe(device,{popOut:action==='popout-probe'}));
         }
         if(action==='bench'&&parts.length===3&&req.method==='POST'){
           return send(res,200,production.enableBench(await body(req)));
@@ -380,6 +384,13 @@ export function createStudio(options = {}) {
           const geometry=plan.sheets.find(s=>s.number===sheet.number);
           res.writeHead(200,{'Content-Type':'image/svg+xml','Content-Disposition':`attachment; filename="sheet-${sheet.number}-paths.svg"`,'Cache-Control':'no-store'});
           return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${plan.width}mm" height="${plan.height}mm" viewBox="0 0 ${plan.width} ${plan.height}"><g fill="none" stroke="black" stroke-width=".1">${geometry.paths.map(commands=>`<path d="${commands.map(items=>items.join(' ')).join(' ')}"/>`).join('')}</g></svg>`);
+        }
+        if(action==='popout-preflight'&&parts.length===5&&req.method==='POST'){
+          await body(req);
+          const sheet=production.sheet(batchId,Number(sheetNumber));
+          const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
+          return send(res,200,checkPopOutSheetPaths(saved.plan,sheet.number));
         }
         if(parts.length===5&&req.method==='POST'&&['sheet','simulate'].includes(action)){
           const request=await body(req),n=Number(sheetNumber);

@@ -1,4 +1,4 @@
-// Private USBPRINT transport for the Card Studio Portrait 4 protocol engine.
+// Private Windows USB transports for the Card Studio Portrait 4 protocol engine.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -15,6 +15,7 @@ using Microsoft.Win32.SafeHandles;
 internal static class PortraitUsb
 {
     private static Guid UsbPrint = new Guid("28d78fad-5a12-11d1-ae5b-0000f803a8c2");
+    private static Guid UsbDevice = new Guid("a5dcbf10-6530-11d2-901f-00c04fb951ed");
     private const int Pending = 997, Cancelled = 995, NoMoreItems = 259;
     private static readonly Regex Identity = new Regex(@"^\\\\\?\\usb#vid_0b4d&pid_113f(?:&mi_[0-9a-f]{2})?#",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -43,17 +44,17 @@ internal static class PortraitUsb
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool CancelIoEx(SafeFileHandle file, IntPtr overlapped);
 
-    private static Dictionary<string,string> Devices()
+    private static Dictionary<string,string> Devices(Guid interfaceClass)
     {
         var found = new Dictionary<string,string>();
-        var list = SetupDiGetClassDevs(ref UsbPrint, IntPtr.Zero, IntPtr.Zero, 0x12);
+        var list = SetupDiGetClassDevs(ref interfaceClass, IntPtr.Zero, IntPtr.Zero, 0x12);
         if (list == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
             for (int index=0; ; index++)
             {
                 var data = new InterfaceData {Size=Marshal.SizeOf(typeof(InterfaceData))};
-                if (!SetupDiEnumDeviceInterfaces(list, IntPtr.Zero, ref UsbPrint, index, ref data))
+                if (!SetupDiEnumDeviceInterfaces(list, IntPtr.Zero, ref interfaceClass, index, ref data))
                 {
                     int error = Marshal.GetLastWin32Error();
                     if (error == NoMoreItems) break;
@@ -86,34 +87,43 @@ internal static class PortraitUsb
 
     private sealed class Session : IDisposable
     {
-        private readonly SafeFileHandle device;
+        private readonly SafeFileHandle input, output;
         private readonly BlockingCollection<byte[]> incoming = new BlockingCollection<byte[]>(128);
         private readonly ManualResetEvent readPosted = new ManualResetEvent(false);
         private readonly Thread reader;
         private volatile bool stopping;
         private volatile Exception readFailure;
 
-        public Session(string name)
+        public Session(string name, bool pipes)
         {
-            device = CreateFile(name, 0xc0000000u, 0, IntPtr.Zero, 3, 0x40000000u, IntPtr.Zero);
-            if (device.IsInvalid)
-            {
-                var error = Marshal.GetLastWin32Error();
-                device.Dispose();
-                throw new IOException(error == 5 || error == 32
-                    ? "Close Silhouette Studio and check Windows USBPRINT access (Win32 " + error + ")."
-                    : "Unable to open the Portrait 4 USB interface (Win32 " + error + ").");
-            }
+            input = Open(pipes ? name+"\\PIPE01" : name, pipes ? 0x80000000u : 0xc0000000u);
+            try { output = pipes ? Open(name+"\\PIPE00",0x40000000u) : input; }
+            catch { input.Dispose(); throw; }
             reader = new Thread(ReadLoop) {IsBackground=true};
             reader.Start();
         }
 
+        private static SafeFileHandle Open(string name, uint access)
+        {
+            var handle = CreateFile(name,access,0,IntPtr.Zero,3,0x40000000u,IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                var error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new IOException(error == 5 || error == 32
+                    ? "Close Silhouette Studio and check exclusive Portrait 4 USB access (Win32 " + error + ")."
+                    : "Unable to open the Portrait 4 USB interface (Win32 " + error + ").");
+            }
+            return handle;
+        }
+
         // Every pending request owns its buffer and OVERLAPPED until the kernel
         // confirms completion, including after a cancellation request.
-        private byte[] Transfer(byte[] output)
+        private byte[] Transfer(byte[] payload)
         {
-            bool read = output == null;
-            int length = read ? 64 : output.Length;
+            bool read = payload == null;
+            var device = read ? input : output;
+            int length = read ? 64 : payload.Length;
             using (var done = new ManualResetEvent(false))
             {
                 IntPtr data = Marshal.AllocHGlobal(length);
@@ -121,7 +131,7 @@ internal static class PortraitUsb
                 try
                 {
                     Marshal.StructureToPtr(new Overlapped {Event=done.SafeWaitHandle.DangerousGetHandle()}, operation, false);
-                    if (!read) Marshal.Copy(output, 0, data, length);
+                    if (!read) Marshal.Copy(payload, 0, data, length);
                     bool immediate = read ? ReadFile(device,data,length,IntPtr.Zero,operation) : WriteFile(device,data,length,IntPtr.Zero,operation);
                     int error = immediate ? 0 : Marshal.GetLastWin32Error();
                     if (read) readPosted.Set();
@@ -179,17 +189,23 @@ internal static class PortraitUsb
             // thread. Retry cancellation until the reader exits or the OS reaps the helper.
             for (int i=0; i<20 && reader.IsAlive; i++)
             {
-                CancelIoEx(device,IntPtr.Zero);
+                CancelIoEx(input,IntPtr.Zero);
                 reader.Join(100);
             }
             if (reader.IsAlive) Environment.Exit(4);
-            device.Dispose();
+            if (input != output) output.Dispose();
+            input.Dispose();
             readPosted.Dispose();
             incoming.Dispose();
         }
     }
 
     private static void Reply(string line) { Console.WriteLine(line); Console.Out.Flush(); }
+    private static bool AllowedPipeProbe(byte[] bytes)
+    {
+        return (bytes.Length==2 && bytes[0]==27 && bytes[1]==5) ||
+            (bytes.Length==3 && bytes[0]==70 && bytes[1]==71 && bytes[2]==3);
+    }
     private static bool Allowed(byte[] bytes)
     {
         if (bytes.Length==2 && bytes[0]==27 && (bytes[1]==4 || bytes[1]==5 || bytes[1]==21)) return true;
@@ -223,21 +239,25 @@ internal static class PortraitUsb
                     Allowed(Encoding.ASCII.GetBytes("TF5,1\x03M1,1\x03")) ||
                     !Allowed(Encoding.ASCII.GetBytes("TB123,4952,3682,118,-482\x03")) ||
                     !Allowed(Encoding.ASCII.GetBytes("TB123,5188,3918,0,-600\x03")) ||
+                    !AllowedPipeProbe(new byte[]{27,5}) || !AllowedPipeProbe(Encoding.ASCII.GetBytes("FG\x03")) ||
+                    AllowedPipeProbe(Encoding.ASCII.GetBytes("TG0\x03")) || AllowedPipeProbe(new byte[]{27,4}) ||
+                    AllowedPipeProbe(Encoding.ASCII.GetBytes("FG\x03M0,0\x03")) ||
                     Allowed(Encoding.ASCII.GetBytes("D5541,3918\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
                     throw new IOException("USB helper fixture failed.");
                 Reply("OK"); return 0;
             }
-            var devices = Devices();
-            if (args.Length==1 && args[0]=="list")
+            bool pipes = (args.Length==1 && args[0]=="list-popout") || (args.Length==2 && args[0]=="probe-popout");
+            var devices = Devices(pipes ? UsbDevice : UsbPrint);
+            if (args.Length==1 && (args[0]=="list" || pipes))
             {
                 var ids = new List<string>(devices.Keys);
                 ids.Sort(StringComparer.Ordinal);
                 Reply("OK " + String.Join(" ",ids)); return 0;
             }
             string name;
-            if (args.Length!=2 || args[0]!="session" || !devices.TryGetValue(args[1],out name))
-                throw new IOException("The selected Portrait 4 USBPRINT interface is disconnected.");
-            using (var link = new Session(name))
+            if (args.Length!=2 || (args[0]!="session" && !pipes) || !devices.TryGetValue(args[1],out name))
+                throw new IOException("The selected Portrait 4 USB interface is disconnected.");
+            using (var link = new Session(name,pipes))
             {
                 Reply("OK");
                 string line;
@@ -248,7 +268,7 @@ internal static class PortraitUsb
                     if (line.StartsWith("W ",StringComparison.Ordinal))
                     {
                         byte[] bytes=Convert.FromBase64String(line.Substring(2));
-                        if (!Allowed(bytes)) throw new IOException("Unexpected Portrait 4 command.");
+                        if (!(pipes ? AllowedPipeProbe(bytes) : Allowed(bytes))) throw new IOException("Unexpected Portrait 4 command.");
                         link.Write(bytes);
                         Reply("OK"); continue;
                     }

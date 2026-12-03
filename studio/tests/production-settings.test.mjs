@@ -45,7 +45,14 @@ test('production settings restore durable defaults, import browser profiles once
 
 test('empty-library calibration is low-ink, deduplicated and independent of production; printing is explicit and tracked by page',async()=>{
   const dir=localDirectory(),submissions=[];
+  const pipeDevice='1'.repeat(32);
   const nativeCutter={available:true,bench:false,discover:async()=>({devices:[{id:cutter,model:'Portrait 4'}]}),
+    discoverPopOut:async()=>[{id:pipeDevice,model:'Portrait 4'}],
+    probePopOut:async(id,signal)=>{
+      assert.equal(id,pipeDevice);
+      signal.throwIfAborted();
+      return {device:id,firmware,status:'unloaded'};
+    },
     session:async(id,_signal,work)=>{
       assert.equal(id,cutter);
       return work({firmware:async()=>firmware,status:async()=>'ready',
@@ -76,6 +83,13 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     assert.equal(found.saved.queue,printer.name);
     assert.equal(found.saved.printerConfirmed,false);
     await post('production/hardware',{queue:printer.name,confirmDriver:true});
+    assert.equal((await post('production/popout-devices')).devices[0].id,pipeDevice);
+    assert.equal((await post('production/popout-probe',{device:pipeDevice})).status,'unloaded');
+    await post('production/trust',{device:pipeDevice,confirm:true},400);
+    const untrusted=await fetch(origin+'/api/production/popout-probe',{method:'POST',
+      headers:{'X-Studio-Token':token,'Content-Type':'application/json',Origin:origin},
+      body:JSON.stringify({device:pipeDevice})});
+    assert.equal(untrusted.status,403);
     await post('production/probe',{device:cutter});
     await post('production/trust',{device:cutter,confirm:true});
     assert.equal((await post('production/blade-test',{depth:2,confirm:true})).depthReadback,false);

@@ -430,7 +430,7 @@ export function renderCutPreview(form,p,preview,requested,request){
     ${page?.sheet?`· Sheet ${page.sheet}, ${page.side==='first'?'front':'back'}`:''}</p>
     <p>${p.maximum_validated?`Validated maximum: ${p.maximum_validated}. `:''}Largest trial found: ${p.maximum_trial??'none'}.
       ${!p.validation?'Prepare up to three test sheets to measure this layout.':''}
-      ${p.media_handling==='matless-popout'?'Matless Letter proof · native motion pending protocol verification.':!p.native_geometry?'These marks are currently unsupported by native cutting.':''}</p>
+      ${p.media_handling==='matless-popout'?'Matless Letter proof · native motion requires registration and retention checks.':!p.native_geometry?'These marks are currently unsupported by native cutting.':''}</p>
     ${p.missing?.length?`<p class="error-copy">${p.missing.length} entries have no image. Generate them or enable skipping.</p>`:''}
   </div>`;
   preview.querySelector('[data-cut-page]')?.addEventListener('change',event=>renderCutPreview(form,p,preview,Number(event.target.value)));
@@ -470,7 +470,7 @@ export async function openCutBatch(form,api,id,scroll=false){
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
-    <p>${batch.matless?'Print at Actual Size. These matless proofs can be printed while native cutter commands are being verified.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
+    <p>${batch.matless?'Print at Actual Size. Use Sheet diagnostics to check the saved paths before hardware qualification.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
     <ol class="cut-queue">${batch.sheets.map(s=>{
       const page=(source,output,side)=>{
         if(!output)return '';
@@ -507,6 +507,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${s.printed_front==='submitted'?button('queue-front','Check front in Windows queue')+button('cancel-front','Cancel pending front'):''}
         ${s.printed_back==='submitted'?button('queue-back','Check reverse in Windows queue')+button('cancel-back','Cancel pending reverse'):''}
         ${s.front_output?`<a href="/api/production/paths/${escape(id)}/${s.number}">Diagnostic cut paths</a>`:''}
+        ${batch.matless&&s.front_output?button('popout-preflight','Check Pop Out paths'):''}
         ${!batch.matless&&s.state==='ready-to-cut'&&!s.sim_status?.startsWith('simulated cut complete')?button('simulate','Simulate Scan &amp; Cut'):''}
         ${!batch.matless&&s.state==='ready-to-cut'?button('inspected','Record a completed physical cut')+button('uncertain','Mark physical result uncertain'):''}
         ${s.sim_status?`<p>${escape(s.sim_status)}</p>`:''}
@@ -667,6 +668,11 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
     case 'cut-batch':await openCutBatch(form,api,button.dataset.batch,true);break;
     case 'cut-sheet':{
       const {batch,sheet,transition:action}=button.dataset;
+      if(action==='popout-preflight'){
+        const {paths}=await api(`/api/production/popout-preflight/${batch}/${sheet}`,{method:'POST',body:{}});
+        toast(`${paths} saved ${paths===1?'path fits':'paths fit'} the captured nominal envelope. Registration and retention still require bench verification.`);
+        break;
+      }
       if(/^(queue|cancel)-(front|back)$/.test(action)){
         const [command,side]=action.split('-'),cancel=command==='cancel';
         if(cancel&&!window.confirm('Cancel only this saved job if it is still in the Windows queue?'))return;

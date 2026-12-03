@@ -73,14 +73,18 @@ export class ProductionSettingsPage {
         <button class="text-button" data-config-action="detect">Refresh hardware</button>
         ${this.probed?`<p>${escape(this.probed.status==='unloaded'?'Load the mat':this.probed.status)}</p>`:''}
         <p>${s.cutter?.bladeChecked?'AutoBlade bench check recorded.':'Check automatic blade adjustment in Calibration Center before cutting.'}</p>
-        <details><summary>Diagnostics</summary><button class="text-button" data-config-action="diagnostics">Download recent device diagnostics</button></details>
+        <details${this.popOutProbe?' open':''}><summary>Diagnostics</summary>
+          <button class="text-button" data-config-action="check-popout">Check Pop Out USB connection</button>
+          ${this.popOutProbe?`<p role="status">${escape(this.popOutProbe.firmware)} · ${escape(this.popOutProbe.status)}</p>`:''}
+          <button class="text-button" data-config-action="diagnostics">Download recent device diagnostics</button>
+        </details>
       </section>
       <section class="compact-panel"><h2>Materials</h2>
         ${control('profile','Edit profile',profiles,id)}
         ${input('name','Profile name',p.name,'maxlength="80"')}
         ${control('cut_paper','Paper',[['Letter','US Letter'],['A4','A4']],p.cut_paper)}
         ${control('cut_media_handling','Media handling',[['mat','Cutting mat'],['matless-popout','Matless Pop Out · Letter proofs']],p.cut_media_handling??'mat')}
-        ${p.cut_media_handling==='matless-popout'?'<p>Use this profile for layout and low-ink proofs while native cutting is being verified.</p>':''}
+        ${p.cut_media_handling==='matless-popout'?'<p>Use this profile for layout and low-ink proofs before native registration and retention qualification.</p>':''}
         ${input('media','Printer media',p.media)}
         ${control('driverQuality','Print quality',[['high','High'],['standard','Standard']],p.driverQuality)}
         ${control('color','Colour',[['color','Colour'],['grayscale','Grayscale']],p.color)}
@@ -165,7 +169,7 @@ export class ProductionSettingsPage {
     out.innerHTML=`<section class="compact-panel calibration-artifact"><h2>${escape(artifact.label)}</h2>
       <p>${artifact.kind==='scale'?'Measure both edges of the 100 × 100 mm square.':
         artifact.kind==='duplex'?'Compare the crosshairs on both sides after manual feeding.':
-        matless?'Matless Letter proof. Native registration and cutting are pending protocol verification.':
+        matless?'Matless Letter proof. Native motion requires registration and retention qualification.':
         artifact.kind==='registration'?'Load the square mark at the upper left and run registration without the blade.':
         `Measure the cut edges against ${plan.card_width??plan.settings.card_width} × ${plan.card_height??plan.settings.card_height} mm. The trim target is 0.25 mm.`}</p>
       <div class="calibration-pages">${pages.map((p,i)=>`<div><button class="button primary" data-config-action="print-test" data-page="${p.number}">${i?'Print reverse':'Print Test'}</button>
@@ -201,6 +205,10 @@ export class ProductionSettingsPage {
         this.settings=this.hardware.saved;this.render();
       }else if(action==='check-cutter'){
         this.probed={device:value('device'),...await settingsApi(this.api,'probe',{device:value('device')})};this.render();
+      }else if(action==='check-popout'){
+        const {devices}=await settingsApi(this.api,'popout-devices');
+        if(devices.length!==1)throw new Error('Connect exactly one Portrait 4 by USB for this check.');
+        this.popOutProbe=await settingsApi(this.api,'popout-probe',{device:devices[0].id});this.render();
       }else if(action==='trust'){
         if(!window.confirm('Authorize this Portrait 4 for future local jobs? Cutter motion will still require your confirmation.'))return;
         this.settings=await settingsApi(this.api,'trust',{device:this.probed.device,confirm:true});this.render();

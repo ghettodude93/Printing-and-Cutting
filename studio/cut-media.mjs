@@ -1,5 +1,5 @@
 export const MATLESS_POP_OUT='matless-popout';
-export const MATLESS_PROTOCOL_PENDING='Native matless registration and Pop Out Cut are unavailable while the Portrait 4 command sequence is being verified.';
+export const MATLESS_PROTOCOL_PENDING='Native Pop Out motion requires verification of Card Studio’s printed registration geometry and full-size retention.';
 
 // This envelope is for print proofs and packing. It reserves a continuous
 // uncut border without claiming measured roller footprints or a device origin.
