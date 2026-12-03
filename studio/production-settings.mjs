@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeviceId} from './portrait4.mjs';
+import {MATLESS_POP_OUT} from './cut-media.mjs';
 
 const key='production_preferences';
 const material=(name,depth,force,quality,color)=>({
@@ -13,6 +14,10 @@ const factory=()=>({
   productionMaterial:'koala-glossy',calibrationMaterial:'plain-paper',imported:false,
   materials:{
     'koala-glossy':material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
+    'koala-matless':{
+      ...material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
+      name:'Koala glossy · Matless Pop Out proofs',cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat'
+    },
     'plain-paper':material('Ordinary printer paper',2,10,'standard','grayscale')
   }
 });
@@ -23,6 +28,7 @@ const number=(v,lo,hi)=>{
   const x=Number(v);return x>=lo&&x<=hi?String(x):undefined;
 };
 const choices={
+  cut_media_handling:['mat',MATLESS_POP_OUT],
   cut_paper:['Letter','A4'],cut_preset:['authentic','traditional','custom'],cut_registration:['auto','manual'],
   cut_orientation:['mixed','upright','rotated'],duplex_edge:['long','short'],driverQuality:['standard','high'],
   color:['color','grayscale'],bladeMode:['auto','manual']
@@ -91,6 +97,8 @@ export class ProductionSettings{
       const {driverPreset,...edited}=request.profile;
       const material=cleanProfile(edited,next.materials[selection]);
       if(!material.name)throw Error('Enter a material profile name.');
+      if(material.cut_media_handling===MATLESS_POP_OUT&&material.cut_paper&&material.cut_paper!=='Letter')
+        throw Error('Matless Pop Out proofs currently require US Letter paper.');
       if(request.profile.copy===true){
         if(Object.keys(next.materials).length>=50)throw Error('The library supports up to 50 material profiles.');
         next.materials[randomUUID()]=material;

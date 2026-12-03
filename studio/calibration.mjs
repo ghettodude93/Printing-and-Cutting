@@ -3,6 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fingerprint,planCut} from './print-cut.mjs';
 import {artifactHash} from './production.mjs';
+import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
 
 const types={scale:'Printer scale',registration:'Optical registration',single:'Single-card cut',
   layout:'Multi-card cut',duplex:'Duplex alignment',maximum:'Maximum cards per sheet'};
@@ -47,6 +48,7 @@ export class Calibration {
     return this.store.get('SELECT artifact_id FROM calibration_runs WHERE id=?',id)?.artifact_id??id;
   }
   run(id,saved,createNew){
+    if(isMatless(saved.plan))throw Error(MATLESS_PROTOCOL_PENDING);
     const existing=this.store.get('SELECT id FROM calibration_runs WHERE artifact_id=? ORDER BY rowid DESC LIMIT 1',id);
     if(existing&&!createNew)return existing.id;
     const run=randomUUID(),row=this.row(id);
@@ -128,10 +130,15 @@ export class Calibration {
       data[field]=n;
     }
     for(const field of ['registered','throughCut'])if(typeof request[field]==='boolean')data[field]=request[field];
-    if(!Object.keys(data).length)throw Error('Record a measurement or a test result first.');
     const {plan}=this.result(id);
+    if(isMatless(plan)){
+      for(const field of ['fedCleanly','retained','releasedCleanly'])if(typeof request[field]==='boolean')data[field]=request[field];
+    }
+    if(!Object.keys(data).length)throw Error('Record a measurement or a test result first.');
+    if(isMatless(plan))data.evidenceSource=request.evidenceSource==='silhouette-studio'?'silhouette-studio':'operator-observation';
     data.notes=typeof request.notes==='string'?request.notes.slice(0,240):'';
     data.config={signature:plan.signature,material:row.material,cutter:plan.profile.cutter,firmware:plan.profile.firmware,
+      ...(isMatless(plan)?{mediaHandling:plan.media_handling}:{}),
       registration:plan.registration_profile,tool:plan.settings.native??null,printer:plan.profile.printer,app:'Card Studio Production'};
     this.store.run('INSERT INTO calibration_measurements VALUES(?,?,?,?)',randomUUID(),id,new Date().toISOString(),JSON.stringify(data));
     return this.result(id);

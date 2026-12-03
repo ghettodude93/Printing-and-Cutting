@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
+import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -33,6 +34,8 @@ export const fingerprint = value => createHash('sha256').update(JSON.stringify(v
 
 function settingsOf(s){
   const paper=choice(s.paper??'Letter',Object.keys(PAPERS),'Print & Cut paper size');
+  const media=choice(s.cut_media_handling??'mat',['mat',MATLESS_POP_OUT],'cutting media handling');
+  if(media===MATLESS_POP_OUT&&paper!==MATLESS_LETTER_PROOF.paper)throw Error('Matless Pop Out proofs currently require US Letter paper.');
   const preset=choice(s.cut_preset??'authentic',['authentic','traditional','custom'],'card preset');
   const [cw,ch,r]=PRESETS[preset]??PRESETS.authentic;
   const card_width=preset==='custom'?number(s.cut_width??cw,20,150,'Trim width'):cw;
@@ -61,6 +64,8 @@ function settingsOf(s){
   ].map(([key,value])=>[key,text(value,key)]));
   const config={paper,landscape,card_width,card_height,radius,bleed,gap,inset,arm,stroke,edge_margins,orientation,
     face_mode,duplex_edge,duplex_x,duplex_y,quality,profile};
+  // Existing mat jobs and physical validation rely on unchanged fingerprints.
+  if(media===MATLESS_POP_OUT)config.media_handling=media;
   if(s.cut_native===true){
     if(!isDeviceId(profile.cutter)||!profile.firmware)throw Error('Probe the Portrait 4 first to record its USB identity and firmware.');
     config.native={protocol:PORTRAIT_PROTOCOL,...nativeTool({force:Number(s.cut_native_force??10),
@@ -71,13 +76,16 @@ function settingsOf(s){
 }
 
 function sheetGeometry(config){
-  const [mw,mh]=PAPERS[config.paper],{inset:i,landscape,edge_margins:m}=config;
+  const proof=isMatless(config)?MATLESS_LETTER_PROOF:null;
+  const [mw,mh]=proof?[proof.width,proof.height]:PAPERS[config.paper],{inset:i,landscape,edge_margins:m}=config;
   const [width,height]=landscape?[mh,mw]:[mw,mh];
   // Physical mat is portrait. PDF landscape is a clockwise rotation of the mat.
   const toPage=r=>landscape?rect(mh-bottom(r),r.x,r.h,r.w):r;
   const toMat=r=>landscape?rect(r.y,mh-right(r),r.h,r.w):r;
   const printable=rect(m.left,m.top,width-m.left-m.right,height-m.top-m.bottom);
-  const cuttable=toPage(rect(i,i,mw-2*i,mh-2*i));
+  const {left:reserveLeft,right:reserveRight,leading,trailing}=proof?.reserve??{left:0,right:0,leading:0,trailing:0};
+  const x=Math.max(i,reserveLeft),y=Math.max(i,leading);
+  const cuttable=toPage(rect(x,y,mw-x-Math.max(i,reserveRight),mh-y-Math.max(i,trailing)));
   // Sangala Type 2 reference pattern. Local exclusion envelopes are conservative
   // trial geometry and must be verified independently on each printer and mat.
   const {arm,stroke}=config,square=5,pad=4;
@@ -88,10 +96,12 @@ function sheetGeometry(config){
   const exclusions=[rect(i,i,arm,arm),rect(mw-i-arm,i,arm,arm),rect(i,mh-i-arm,arm,arm)]
     .map(r=>toPage(grow(r,pad)));
   if(marks.some(mark=>!inside(mark,printable)))throw Error('Registration marks are outside the entered printer margins. Increase the mark inset or measure the actual margins.');
-  return {width,height,printable,cuttable,marks,exclusions,toMat,
+  return {width,height,printable,cuttable,marks,exclusions,toMat,proof,
     registration:{id:'type-2-sangala-trial-v1',inset:i,arm,stroke,square,clearance:pad,
-      side:'first',span_x:round(mw-2*i),span_y:round(mh-2*i),mat_width:mw,mat_height:mh,
-      page_to_mat:landscape?[0,-1,1,0,0,mh]:[1,0,0,1,0,0]}};
+      ...(proof?{id:'type-2-matless-letter-proof-v1',sheet_width:mw,sheet_height:mh,
+        page_to_sheet:landscape?[0,-1,1,0,0,mh]:[1,0,0,1,0,0]}:{
+        mat_width:mw,mat_height:mh,page_to_mat:landscape?[0,-1,1,0,0,mh]:[1,0,0,1,0,0]}),
+      side:'first',span_x:round(mw-2*i),span_y:round(mh-2*i)}};
 }
 
 function backOf(r,c,g){
@@ -305,6 +315,7 @@ export function cutPolyline(r,radius){
 }
 
 export function simulationJob(plan,number){
+  if(isMatless(plan))throw Error(MATLESS_PROTOCOL_PENDING);
   const sheet=plan.sheets.find(s=>s.number===number);
   if(plan.schema!==SCHEMA||!sheet?.mat_trims?.length)throw Error('The stored sheet cannot be used for this simulation.');
   const registration=plan.settings.registration;
@@ -320,10 +331,11 @@ function findLayout(base,input,selection,target,records,allowAlternative){
     const c={...base,inset:profile.inset,arm:profile.arm,stroke:profile.stroke};
     let g;
     try{g=sheetGeometry(c);}catch(error){if(optimize&&!manual)continue;throw error;}
-    const sign=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots});
+    const sign=(capacity,layout)=>fingerprint({schema:SCHEMA,config:c,registration:g.registration,capacity,slots:layout.slots,
+      ...(g.proof?{media_geometry:g.proof}:{})});
     const add=(capacity,layout)=>{
       const signature=sign(capacity,layout),validation=records.find(r=>r.signature===signature)??null;
-      const qualified=Boolean(validation&&(!c.native||validation.native===true));
+      const qualified=!g.proof&&Boolean(validation&&(!c.native||validation.native===true));
       choices.push({capacity,layout,c,g,signature,validation,qualified});
     };
     if(manual){
@@ -366,7 +378,7 @@ export function planCut(input,entries,records=[],{allowAlternative=false}={}){
   if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
   const {c,g,layout,capacity,signature,validation,possible,unavailable,maximumTrial,maximumValidated}=
     findLayout(base,input,selection,target,records,allowAlternative);
-  const stale=!validation&&records.some(r=>r.paper===c.paper&&r.capacity===capacity);
+  const stale=!validation&&records.some(r=>r.paper===c.paper&&r.capacity===capacity&&isMatless({settings:r.settings})===isMatless(c));
   const settings={...c,registration:g.registration};
   const positions=layout.slots.map(b=>{
     const trim=grow(b,-c.bleed);
@@ -397,7 +409,7 @@ export function planCut(input,entries,records=[],{allowAlternative=false}={}){
     if(c.face_mode==='duplex')pages.push({number:front+1,sheet:number,side:'reverse',cards:placements(items,'back'),marks:[]});
     const occupied=positions.slice(0,items.length);
     sheets.push({number,front,back:c.face_mode==='duplex'?front+1:null,
-      paths:occupied.map(p=>p.path),mat_trims:occupied.map(p=>p.mat_trim)});
+      paths:occupied.map(p=>p.path),[g.proof?'sheet_trims':'mat_trims']:occupied.map(p=>p.mat_trim)});
   }
   if(input.cut_calibration===true){
     const box=rect((g.width-100)/2,(g.height-100)/2,100,100);
@@ -419,11 +431,13 @@ export function planCut(input,entries,records=[],{allowAlternative=false}={}){
   const slots=positions.map(({front})=>({x:front.trim.x,y:front.trim.y,rotation:front.rotation}));
   const custom_placements=selection==='custom'&&input.cut_placements!==undefined?
     slots:null;
+  const layoutProfile=REGISTRATION_PROFILES.find(p=>p.inset===c.inset&&p.arm===c.arm&&p.stroke===c.stroke);
   const nativeProfile=portraitRegistration(g.registration,c.paper);
-  return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation,stale,capacity,custom_placements,
+  return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,
-    maximum_validated:maximumValidated,registration_profile:nativeProfile?.name??'Manual marks',
+    maximum_validated:maximumValidated,registration_profile:(g.proof?layoutProfile:nativeProfile)?.name??'Manual marks',
     native_geometry:Boolean(nativeProfile)&&capacity<=9,
+    ...(g.proof?{media_geometry:g.proof}:{}),
     width:g.width,height:g.height,printable:g.printable,cuttable:g.cuttable,exclusions:g.exclusions,
     ...c,packaging,count,selected_pages,output_pages:selected_pages?.length??pages.length,total_pages:pages.length,
     pages,sheets,available_capacities:possible,occupied_percent:round(100*capacity*c.card_width*c.card_height/(g.width*g.height))};

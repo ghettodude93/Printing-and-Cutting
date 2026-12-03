@@ -79,6 +79,8 @@ export class ProductionSettingsPage {
         ${control('profile','Edit profile',profiles,id)}
         ${input('name','Profile name',p.name,'maxlength="80"')}
         ${control('cut_paper','Paper',[['Letter','US Letter'],['A4','A4']],p.cut_paper)}
+        ${control('cut_media_handling','Media handling',[['mat','Cutting mat'],['matless-popout','Matless Pop Out · Letter proofs']],p.cut_media_handling??'mat')}
+        ${p.cut_media_handling==='matless-popout'?'<p>Use this profile for layout and low-ink proofs while native cutting is being verified.</p>':''}
         ${input('media','Printer media',p.media)}
         ${control('driverQuality','Print quality',[['high','High'],['standard','Standard']],p.driverQuality)}
         ${control('color','Colour',[['color','Colour'],['grayscale','Grayscale']],p.color)}
@@ -155,25 +157,30 @@ export class ProductionSettingsPage {
       return;
     }
     const {plan,pages}=artifact,first=pages[0],proof=artifact.kind==='scale'||artifact.kind==='duplex';
+    const matless=plan.media_handling==='matless-popout';
+    const native=!matless&&plan.settings.native;
+    const observations=[['','Unmeasured'],['yes','Yes'],['no','No']];
     const measure=artifact.kind==='scale'?['width','height']:artifact.kind==='duplex'?['alignment']:
       artifact.kind==='registration'?[]:['width','height','trim'];
     out.innerHTML=`<section class="compact-panel calibration-artifact"><h2>${escape(artifact.label)}</h2>
       <p>${artifact.kind==='scale'?'Measure both edges of the 100 × 100 mm square.':
         artifact.kind==='duplex'?'Compare the crosshairs on both sides after manual feeding.':
+        matless?'Matless Letter proof. Native registration and cutting are pending protocol verification.':
         artifact.kind==='registration'?'Load the square mark at the upper left and run registration without the blade.':
         `Measure the cut edges against ${plan.card_width??plan.settings.card_width} × ${plan.card_height??plan.settings.card_height} mm. The trim target is 0.25 mm.`}</p>
       <div class="calibration-pages">${pages.map((p,i)=>`<div><button class="button primary" data-config-action="print-test" data-page="${p.number}">${i?'Print reverse':'Print Test'}</button>
         <button class="text-button" data-config-action="preview-test" data-url="${escape(p.view_url)}">Preview ${i?'reverse':'front'}</button>
         <a href="${escape(p.view_url)}" target="_blank" rel="noopener">Open PDF</a><a href="${escape(p.download_url)}">Download PDF</a></div>`).join('')}</div>
       <iframe title="Calibration test preview" src="${escape(first.view_url)}#toolbar=0"></iframe>
-      ${!proof&&plan.settings.native?'<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button><div data-calibration-queue></div>':''}
+      ${!proof&&native?'<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button><div data-calibration-queue></div>':''}
       <h3>Record this attempt</h3><div class="print-settings-grid">${measure.map(field=>input('measurement_'+field,
         ({width:'Measured width',height:'Measured height',trim:'Largest trim error',alignment:'Alignment error'})[field]+' · mm','','type="number" min="0" step=".01"')).join('')}
       ${!proof?control('registered','Registration',[['','Unmeasured'],['yes','Successful'],['no','Failed']],''):''}
       ${!proof&&artifact.kind!=='registration'?control('throughCut','Through-cut',[['','Unmeasured'],['yes','Complete'],['no','Incomplete']],''):''}
+      ${matless&&!proof?control('evidenceSource','Observation source',[['operator-observation','Operator observation'],['silhouette-studio','Official Silhouette Studio']],'operator-observation')+control('fedCleanly','Sheet fed cleanly',observations,'')+(artifact.kind==='registration'?'':control('retained','Cards stayed in the sheet',observations,'')+control('releasedCleanly','Cards released cleanly afterward',observations,'')):''}
       ${input('measurement_notes','Notes (optional)','','maxlength="240"')}</div>
       <button class="button" data-config-action="record-test">Save measurement attempt</button>
-      ${!proof&&artifact.kind!=='registration'&&plan.settings.native?`<details><summary>Qualify this layout</summary>
+      ${!proof&&artifact.kind!=='registration'&&native?`<details><summary>Qualify this layout</summary>
         <p>First record measured native cuts for at least three independently printed full sheets. Use the largest measured errors.</p>
         <div class="print-settings-grid">${input('qualify_count','Successful full sheets','','type="number" min="3" max="100"')}
         ${input('qualify_trim','Largest trim error · mm','','type="number" min="0" max=".25" step=".01"')}
@@ -250,7 +257,9 @@ export class ProductionSettingsPage {
         this.element.querySelector('[data-blade-status]').textContent='Physical depth indication recorded.';button.hidden=true;
       }else if(action==='record-test'){
         const measurements=Object.fromEntries(['width','height','trim','alignment','notes'].map(key=>[key,value('measurement_'+key)]));
-        for(const field of ['registered','throughCut'])if(value(field))measurements[field]=value(field)==='yes';
+        for(const field of ['registered','throughCut','fedCleanly','retained','releasedCleanly'])
+          if(value(field))measurements[field]=value(field)==='yes';
+        if(value('evidenceSource'))measurements.evidenceSource=value('evidenceSource');
         this.current=await calibrationApi(this.api,'measure/'+this.current.id,measurements);
         this.renderArtifact();this.history=await calibrationApi(this.api,'history');this.renderHistory();
       }else if(action==='native-test'||action==='new-native-test'){

@@ -137,6 +137,7 @@ export function cutOptions(){
         ${numeric('cut_native_passes','Native passes',1,1,2,1)}
       </div>
       <input type="hidden" name="cut_native_depth" disabled>
+      <input type="hidden" name="cut_media_handling" value="mat">
       <div class="print-settings-grid" data-cut-results>
         <label>Successful full sheets<input name="cut_trials" type="number" min="3" max="100" placeholder="Unmeasured"></label>
         <label>Largest trim error · mm<input name="cut_trim_error" type="number" min="0" max=".25" step=".01" placeholder="Unmeasured"></label>
@@ -267,7 +268,7 @@ export function syncCutForm(form){
 }
 
 function savable(control){
-  return /^cut_(material|sku|printer|printer_settings|cutter|firmware|driver|mat|tool|tool_settings|calibration_ref|margin_(left|right|top|bottom)|duplex_[xy]|inset|arm|stroke|native(?:_force|_speed|_passes)?|paper|preset|width|height|radius|registration|orientation|gap|bleed|landscape)$/.test(control?.name??'');
+  return /^cut_(material|media_handling|sku|printer|printer_settings|cutter|firmware|driver|mat|tool|tool_settings|calibration_ref|margin_(left|right|top|bottom)|duplex_[xy]|inset|arm|stroke|native(?:_force|_speed|_passes)?|paper|preset|width|height|radius|registration|orientation|gap|bleed|landscape)$/.test(control?.name??'');
 }
 
 function profiles(){
@@ -429,7 +430,7 @@ export function renderCutPreview(form,p,preview,requested,request){
     ${page?.sheet?`· Sheet ${page.sheet}, ${page.side==='first'?'front':'back'}`:''}</p>
     <p>${p.maximum_validated?`Validated maximum: ${p.maximum_validated}. `:''}Largest trial found: ${p.maximum_trial??'none'}.
       ${!p.validation?'Prepare up to three test sheets to measure this layout.':''}
-      ${!p.native_geometry?'These marks are currently unsupported by native cutting.':''}</p>
+      ${p.media_handling==='matless-popout'?'Matless Letter proof · native motion pending protocol verification.':!p.native_geometry?'These marks are currently unsupported by native cutting.':''}</p>
     ${p.missing?.length?`<p class="error-copy">${p.missing.length} entries have no image. Generate them or enable skipping.</p>`:''}
   </div>`;
   preview.querySelector('[data-cut-page]')?.addEventListener('change',event=>renderCutPreview(form,p,preview,Number(event.target.value)));
@@ -469,7 +470,7 @@ export async function openCutBatch(form,api,id,scroll=false){
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
-    <p>Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.</p>
+    <p>${batch.matless?'Print at Actual Size. These matless proofs can be printed while native cutter commands are being verified.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
     <ol class="cut-queue">${batch.sheets.map(s=>{
       const page=(source,output,side)=>{
         if(!output)return '';
@@ -491,7 +492,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${s.printed_front==='submitted'?'<span>Front submitted</span>':''}${s.printed_back==='submitted'?'<span>Reverse submitted</span>':''}
         ${page(s.front,s.front_output,'Front')}${page(s.back,s.back_output,'Back')}
         ${['export-ready','reprinted'].includes(s.state)?button('printed','Confirm printed'):''}
-        ${s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
+        ${!batch.matless&&s.state==='printed-confirmed'?(productionReady?button('native-cut','Scan &amp; Cut'):button('loaded','Confirm loaded and oriented')):''}
         ${nativeReady?((batch.nativeValidated&&!batch.calibrationKind)?(!batch.requiresBladeCheck?button('native-cut','Scan &amp; Cut'):''):
           button('native-scan','Native registration only')+(!batch.requiresBladeCheck&&batch.calibrationKind!=='registration'?button('native-trial','Native trial cut'):'')):''}
         ${nativeReady&&batch.requiresBladeCheck?'<p>Complete the AutoBlade check in Calibration Center before cutting.</p>':''}
@@ -506,8 +507,8 @@ export async function openCutBatch(form,api,id,scroll=false){
         ${s.printed_front==='submitted'?button('queue-front','Check front in Windows queue')+button('cancel-front','Cancel pending front'):''}
         ${s.printed_back==='submitted'?button('queue-back','Check reverse in Windows queue')+button('cancel-back','Cancel pending reverse'):''}
         ${s.front_output?`<a href="/api/production/paths/${escape(id)}/${s.number}">Diagnostic cut paths</a>`:''}
-        ${s.state==='ready-to-cut'&&!s.sim_status?.startsWith('simulated cut complete')?button('simulate','Simulate Scan &amp; Cut'):''}
-        ${s.state==='ready-to-cut'?button('inspected','Record a completed physical cut')+button('uncertain','Mark physical result uncertain'):''}
+        ${!batch.matless&&s.state==='ready-to-cut'&&!s.sim_status?.startsWith('simulated cut complete')?button('simulate','Simulate Scan &amp; Cut'):''}
+        ${!batch.matless&&s.state==='ready-to-cut'?button('inspected','Record a completed physical cut')+button('uncertain','Mark physical result uncertain'):''}
         ${s.sim_status?`<p>${escape(s.sim_status)}</p>`:''}
         </details></details></li>`;
     }).join('')}</ol>`;

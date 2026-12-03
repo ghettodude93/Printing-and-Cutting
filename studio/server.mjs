@@ -20,6 +20,7 @@ import {planPrint,printEntries,printCount} from './printing.mjs';
 import {planCut,fingerprint,simulationJob} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
+import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
 import {pythonExecutable} from './python-runtime.mjs';
 import {windowsPrinters,windowsPrint,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
 import {ProductionSettings} from './production-settings.mjs';
@@ -271,12 +272,14 @@ export function createStudio(options = {}) {
         if(action==='archive'&&parts.length===4)return send(res,200,calibration.archive(artifact));
         if(action==='test'&&parts.length===4){
           const record=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
+          if(isMatless(saved.plan))throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
           if(!saved.plan.sheets.length||!saved.plan.settings.native)throw new HttpError(409,'Prepare a cutter test with the authorized Portrait 4.');
           if(await artifactHash(filename)!==record.artifact_hash)throw new HttpError(409,'The calibration artifact changed.');
           return send(res,200,{batch_id:calibration.run(artifact,saved,request.newAttempt===true)});
         }
         if(action==='qualify'&&parts.length===4){
           const row=calibration.row(artifact),{saved,filename}=await savedPrintExport(artifact);
+          if(isMatless(saved.plan))throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
           if(!['single','layout','maximum'].includes(row.kind)||saved.plan.count!==saved.plan.capacity||
             !saved.plan.settings.native||await artifactHash(filename)!==row.artifact_hash)
             throw new HttpError(409,'Qualification requires a complete immutable native cutter test sheet.');
@@ -350,12 +353,13 @@ export function createStudio(options = {}) {
         }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-          const nativeConfigured=Boolean(saved.plan.settings.native);
+          const matless=isMatless(saved.plan);
+          const nativeConfigured=!matless&&Boolean(saved.plan.settings.native);
           const trusted=preferences.read().cutter;
           const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
           const calibrationKind=saved.plan.diagnostic??null;
           const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
-          return send(res,200,{...batch,sheets,calibrationKind,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
+          return send(res,200,{...batch,sheets,calibrationKind,matless,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
             nativeConfigured,requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
             nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
         }
@@ -380,8 +384,9 @@ export function createStudio(options = {}) {
         if(parts.length===5&&req.method==='POST'&&['sheet','simulate'].includes(action)){
           const request=await body(req),n=Number(sheetNumber);
           let job=null;
-          if(action==='simulate'||request.action==='reprint'){
+          if(action==='simulate'||!['printed','skip'].includes(request.action)){
             const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+            if(isMatless(saved.plan)&&request.action!=='reprint')throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
             if(action==='simulate')job=simulationJob(saved.plan,n);
           }
           return send(res,200,action==='sheet'?production.change(batchId,n,request):await production.simulate(batchId,n,request,null,job));
@@ -391,6 +396,7 @@ export function createStudio(options = {}) {
           if(action==='native-cancel')return send(res,200,production.cancelNative(batchId,n,request.confirm));
           if(action==='native-inspect')return send(res,200,production.measureNative(batchId,n,request));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(isMatless(saved.plan))throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
           if(saved.plan.diagnostic==='registration'&&request.mode!=='scan')throw new HttpError(409,'This artifact is for optical registration only.');
           const job=makeNativeJob(saved.plan,n,simulationJob(saved.plan,n));
           return send(res,202,production.beginNative(batchId,n,request,job));

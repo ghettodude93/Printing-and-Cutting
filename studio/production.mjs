@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
+import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -72,6 +73,7 @@ export class Production{
   validations(){return this.store.all('SELECT data FROM cut_validations').map(row=>JSON.parse(row.data));}
 
   saveValidation(plan,evidence,{guided=false}={}){
+    if(isMatless(plan))throw Error(MATLESS_PROTOCOL_PENDING);
     const {profile}=plan;
     const required=['material','printer','printer_settings','cutter','firmware','mat','tool','tool_settings'];
     if(!guided)required.push('sku','driver','calibration');
@@ -229,6 +231,7 @@ export class Production{
   }
 
   beginNative(id,n,request,job){
+    if(isMatless(job))throw Error(MATLESS_PROTOCOL_PENDING);
     const {confirm,mode,manualDepth,loadAndCut}=request;
     if(this.closing||!this.native?.available)throw Error('The native Portrait 4 connection is unavailable.');
     if(confirm!==true||!['scan','trial','cut'].includes(mode))throw Error('Confirm the loaded sheet and requested native operation.');

@@ -4,6 +4,7 @@ import {spawn,execFile} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
+import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
 
 export const PORTRAIT_PROTOCOL='portrait4-usbprint-type2-v1';
 export const isDeviceId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
@@ -43,6 +44,7 @@ export function nativeTool({force=10,speed=4,passes=1,depth}={}){
 }
 
 export function makeNativeJob(plan,sheetNumber,job){
+  if(isMatless(plan))throw Error(MATLESS_PROTOCOL_PENDING);
   const reg=job.registration;
   const pattern=portraitRegistration(reg,plan.paper);
   if(!pattern)throw Error('The native bench registration profile must use Standard or Compact marks on Letter or A4.');
@@ -198,6 +200,7 @@ export class PortraitProtocol{
   }
   async register(job,scanOnly=false,onAdjustment=()=>{},onScan=()=>{}){
     this.#registeredJob=null;
+    if(isMatless(job))throw Error(MATLESS_PROTOCOL_PENDING);
     const firmware=await this.firmware();
     if(firmware!==job.firmware)throw Error('The cutter firmware differs from the saved batch profile.');
     if(await this.status()!=='ready')throw Error('The Portrait 4 must be ready with the mat loaded.');
