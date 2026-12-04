@@ -11,12 +11,12 @@ export async function windowsPrinters(){
   if(process.platform!=='win32')return [];
   const script=`$ErrorActionPreference='Stop'
     [Console]::OutputEncoding=[Text.Encoding]::UTF8
-    $printers=@(Get-Printer -ErrorAction Stop | Sort-Object Name | Select-Object -First 100 Name,DriverName)
+    $printers=@(Get-Printer -ErrorAction Stop | Sort-Object Name | Select-Object -First 100 Name,DriverName,@{n='Status';e={$_.PrinterStatus.ToString()}})
     ConvertTo-Json -InputObject $printers -Compress`;
   try{
     const {stdout}=await run(powershell(),['-NoProfile','-NonInteractive','-Command',script],
       {windowsHide:true,timeout:10000,maxBuffer:100000});
-    return JSON.parse(stdout).map(({Name,DriverName})=>({name:Name,driver:DriverName}));
+    return JSON.parse(stdout).map(({Name,DriverName,Status})=>({name:Name,driver:DriverName,status:Status}));
   }catch{throw Error('Windows could not list its print queues. Check the Print Spooler and the Epson driver.');}
 }
 
@@ -44,15 +44,15 @@ export async function windowsPrint(root,config,source,member){
   }finally{await fs.rm(workspace,{recursive:true,force:true});}
 }
 
-export async function captureWindowsPrinter(root,queue){
+export async function captureWindowsPrinter(root,queue,{prompt=false}={}){
   if(process.platform!=='win32')throw Error('Windows driver settings are available only on Windows.');
   const workspace=await fs.mkdtemp(path.join(os.tmpdir(),'card-studio-printer-'));
   try{
     const request=path.join(workspace,'request.json');
     await fs.writeFile(request,JSON.stringify({queue}),{flag:'wx'});
     const {stdout}=await run(powershell(),['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',
-      path.join(root,'deploy','windows','Print-Page.ps1'),request,'-CaptureDriver'],
-      {windowsHide:true,timeout:15000,maxBuffer:200000});
+      path.join(root,'deploy','windows','Print-Page.ps1'),request,'-CaptureDriver',...(prompt?['-PromptDriver']:[])],
+      {windowsHide:true,timeout:prompt?180000:15000,maxBuffer:200000});
     return JSON.parse(stdout).data;
   }finally{await fs.rm(workspace,{recursive:true,force:true});}
 }

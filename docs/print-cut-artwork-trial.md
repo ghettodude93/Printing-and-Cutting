@@ -2,6 +2,14 @@
 
 This Windows build prepares one front-only Letter sheet for native Portrait 4 V1.05 matless Pop Out Cut. Use seven traditional black-bordered cards for the first supervised physical trial.
 
+## Guided Print & Cut
+
+Open **Print & Cut** in the sidebar. Add exactly seven copies to the tray in **Print studio** and use **Print & Cut these 7**, or select seven cards in a deck and use the same action there. The guided sheet uses the saved artwork and automatically applies the fixed Koala Letter profile, automatic artwork extension, and the historical speed-3 reverse sequence. This leaves the existing print settings and calibration screens available for other work.
+
+Open the printable PDF and print it using **Actual Size** and the listed Epson media settings. **Print one copy** is available when the matching Epson and its confirmed Koala matless driver preset were saved. A direct submission still requires confirming that the physical sheet printed correctly. Resolve an uncertain submission in the Windows queue before sending another copy.
+
+Fully quit Silhouette Studio before **Check cutter**. Open Silhouette Studio was polling the cutter during the original readiness failure. Once it was closed, the standard USB helper verified Portrait 4 V1.05 and the unloaded state without any protocol or driver change. The guided workflow checks the empty cutter, then asks for separate confirmations to scan and cut. **Saved sheets** can reopen a prepared job. **Save as accepted** records the operator's decision about the finished artwork. Measured qualification remains in the original calibration workflow.
+
 ## Printing and cutting one sheet
 
 1. Open `Card-Studio.exe` with its bundled files in place. For a fresh portable library, open **Settings**, choose the Epson ET-2900 queue, and confirm the driver settings. Use Letter portrait at Actual Size / 100%, Epson Premium Photo Paper Glossy, High quality, bidirectional printing off and borderless off. Capture the driver preset in Settings if using direct printing. The exact PDF can also be printed through the Epson driver dialog.
@@ -16,7 +24,7 @@ This Windows build prepares one front-only Letter sheet for native Portrait 4 V1
 
 Automatic uses a conservative four-side dark-neutral test and extends matching dark borders into shared waste. It uses edge pixels for other cards. Edge, Mirror and Original bleed are also available. The optional centered enlargement crops at most approximately 0.75 mm at each end of the longer artwork dimension. Trim dimensions, slot coordinates, registration, and source artwork files remain unchanged. The seven-card option always uses fronts. Existing duplex exports and their front/back associations continue through the regular printing options.
 
-The target is up to 2 mm of printed extension. Incompatible edges divide the gap, typically getting 1 mm each in the 2 mm gaps. Print limits and registration exclusions take priority. The rendered page reports shared-gap limits and clipped regions. A sufficiently displaced cut can expose another card's colour even when the PDF keeps each card's interior free from neighbouring artwork. Bleed cannot repair shortening, angle errors or uneven border widths.
+New sheets extend detected black borders by up to 2.5 mm after the first artwork test left some slight white slivers. Other artwork methods still extend by up to 2 mm. Compatible dark edges fill the shared gap where the available coverage permits. Incompatible edges split the overlapping region, typically getting 1 mm each in the 2 mm gaps. Neighboring faces, print limits and registration exclusions take priority. The rendered page reports shared-gap limits and clipped regions. A sufficiently displaced cut can expose another card's colour even when the PDF keeps each card's interior free from neighbouring artwork. Bleed cannot repair shortening, angle errors or uneven border widths.
 
 The two measured reverse-order offset patterns were sampled on the rasterized final PDF with synthetic traditional, coloured-border and full-art fixtures. The original 0.5 mm bleed left white at 19 of 50 prior and 22 of 53 latest outward sample points. Automatic with seven compatible black borders left zero white points in both sets. A mixed sheet also covered the sampled points in this particular test, but foreign edge colours were possible in the shared-gap regions. These are straight-edge samples taken 0.08 mm inside the modeled cut, with a 0.10 mm minimum outward offset, rasterized at 300 DPI. Corners and other sheets are outside that evidence. The exclusion-zone spot checks remained clean. No physical print or cut was run for this implementation.
 

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Request,[switch]$ValidateOnly,[switch]$CaptureDriver,[switch]$QueueAction,[string]$VirtualOutput,[string]$RasterOutput)
+param([Parameter(Mandatory)][string]$Request,[switch]$ValidateOnly,[switch]$CaptureDriver,[switch]$PromptDriver,[switch]$QueueAction,[string]$VirtualOutput,[string]$RasterOutput)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $job = Get-Content -LiteralPath $Request -Encoding utf8 -Raw | ConvertFrom-Json
@@ -26,6 +26,37 @@ public static class CardStudioDevMode {
     [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
     [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+    [DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool OpenPrinter(string name, out IntPtr printer, IntPtr defaults);
+    [DllImport("winspool.drv", SetLastError=true)] static extern bool ClosePrinter(IntPtr printer);
+    [DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] static extern int DocumentProperties(
+        IntPtr owner, IntPtr printer, string name, IntPtr output, IntPtr input, int mode);
+    public static string Choose(string name) {
+        const int Output=2, Prompt=4, Input=8, Ok=1, Cancel=2;
+        IntPtr printer;
+        if(!OpenPrinter(name,out printer,IntPtr.Zero)) throw new InvalidOperationException("Open the Epson print queue again.");
+        IntPtr buffer=IntPtr.Zero;
+        try {
+            int capacity=DocumentProperties(IntPtr.Zero,printer,name,IntPtr.Zero,IntPtr.Zero,0);
+            if(capacity<88 || capacity>131070) throw new InvalidOperationException("Invalid Epson driver settings.");
+            buffer=Marshal.AllocHGlobal(capacity);
+            if(DocumentProperties(IntPtr.Zero,printer,name,buffer,IntPtr.Zero,Output)!=Ok)
+                throw new InvalidOperationException("Could not read the Epson settings.");
+            // The prompted settings are returned to Card Studio only. No printer update flag is used.
+            int result=DocumentProperties(IntPtr.Zero,printer,name,buffer,buffer,Input|Output|Prompt);
+            if(result==Cancel) return null;
+            if(result!=Ok) throw new InvalidOperationException("The Epson settings dialog did not finish.");
+            int count=(ushort)Marshal.ReadInt16(buffer,68)+(ushort)Marshal.ReadInt16(buffer,70);
+            if(count<88 || count>capacity) throw new InvalidOperationException("Invalid Epson driver settings.");
+            if((Marshal.ReadInt32(buffer,72)&16)!=0 && Marshal.ReadInt16(buffer,84)!=100)
+                throw new InvalidOperationException("Choose Actual Size at 100 percent.");
+            var bytes=new byte[count];
+            Marshal.Copy(buffer,bytes,0,count);
+            return Convert.ToBase64String(bytes);
+        } finally {
+            if(buffer!=IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            ClosePrinter(printer);
+        }
+    }
     public static string Read(IntPtr h) {
         var p=GlobalLock(h);
         if(p==IntPtr.Zero) throw new InvalidOperationException("Could not read the Windows printer settings.");
@@ -72,6 +103,10 @@ public static class CardStudioDevMode {
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime,System.Drawing
 if ($CaptureDriver) {
+    if ($PromptDriver) {
+        @{data=[CardStudioDevMode]::Choose($job.queue)} | ConvertTo-Json -Compress
+        return
+    }
     $printer=[Drawing.Printing.PrinterSettings]::new()
     $printer.PrinterName=$job.queue
     if (-not $printer.IsValid) { throw 'Card Studio: The saved Windows print queue is unavailable.' }

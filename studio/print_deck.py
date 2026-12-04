@@ -19,7 +19,7 @@ from reportlab import rl_config
 from reportlab.pdfbase.pdfdoc import PDFImageXObject
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
-from studio.print_artwork import METHODS, TARGET_MM, artwork_regions, box, prepare_artwork
+from studio.print_artwork import BLACK_TARGET_MM, METHODS, TARGET_MM, artwork_regions, box, prepare_artwork
 
 rl_config.useA85 = 0
 # Prepared files contain a small header followed by a PDF-ready lossless stream.
@@ -248,8 +248,8 @@ def draw_cut_sheet(pdf, page, p, prepared):
             pdf.clipPath(clip, stroke=0, fill=0)
             if resource['color'] is not None:
                 pdf.setFillColorRGB(*(value / 255 for value in resource['color']))
-                pdf.rect((trim['x']-TARGET_MM) * mm, (p['height']-trim['y']-trim['h']-TARGET_MM) * mm,
-                         (trim['w']+2*TARGET_MM) * mm, (trim['h']+2*TARGET_MM) * mm, stroke=0, fill=1)
+                pdf.rect((trim['x']-BLACK_TARGET_MM) * mm, (p['height']-trim['y']-trim['h']-BLACK_TARGET_MM) * mm,
+                         (trim['w']+2*BLACK_TARGET_MM) * mm, (trim['h']+2*BLACK_TARGET_MM) * mm, stroke=0, fill=1)
                 b = trim
             else:
                 b = dict(x=trim['x']-TARGET_MM, y=trim['y']-TARGET_MM,
@@ -265,6 +265,11 @@ def draw_cut_sheet(pdf, page, p, prepared):
     for mark in page.marks:
         pdf.rect(mark['x'] * mm, (p['height'] - mark['y'] - mark['h']) * mm,
                  mark['w'] * mm, mark['h'] * mm, stroke=0, fill=1)
+    if p.get('sheet_label'):
+        # The batch identifier stays on waste below the cutting and registration area.
+        pdf.setFont('Helvetica', 8)
+        pdf.drawString(35 * mm, (p['height'] - 271) * mm,
+                       f"Sheet {page.number} of {len(p['sheets'])} | {p['sheet_label']}")
     pdf.showPage()
 
 
@@ -280,7 +285,10 @@ def artwork_report(page, p, prepared):
         return {'warnings': ['Using the original 0.5 mm bleed. Outward cutting errors may leave white edges.']}
     _, conflicts, limited = artwork_layout(page, p, prepared)
     count = methods.count('black')
-    warnings = [f'Up to 2 mm of artwork extension. {count} of {len(methods)} cards use matching dark border fill.']
+    warnings = [f'{count} of {len(methods)} cards use up to {BLACK_TARGET_MM:g} mm of matching dark border fill.'
+                if count else f'Up to {TARGET_MM:g} mm of artwork extension.']
+    if 0 < count < len(methods):
+        warnings.append(f'Other cards use up to {TARGET_MM:g} mm of edge extension.')
     if conflicts:
         pairs = ', '.join(f'{a}/{b} ({coverage:g} mm each)' for (a, b), coverage in sorted(conflicts.items()))
         warnings.append('Competing artwork splits the available gaps between slots: ' + pairs + '.')
@@ -288,7 +296,7 @@ def artwork_report(page, p, prepared):
     if limited:
         warnings.append('Print limits, registration clearances or neighboring trims clip extension at slots ' +
                         ', '.join(map(str, sorted(limited))) + '.')
-    return {'methods': methods, 'warnings': warnings}
+    return {'methods': methods, 'black_extension_mm': BLACK_TARGET_MM if count else None, 'warnings': warnings}
 
 
 class CutPage(list):
@@ -297,6 +305,7 @@ class CutPage(list):
         self.marks = layout['marks']
         self.proof = layout.get('proof')
         self.side = layout['side']
+        self.number = layout['number']
         for card in layout['cards']:
             entry = entries[card['entry']]
             path = entry.get('back_path') if card['face'] == 'back' and layout['source_back'] else entry.get('image_path')
@@ -379,7 +388,7 @@ def render_page(task):
 
 def export_pdf(request, destination):
     started = time.monotonic()
-    p = request['plan']
+    p = {**request['plan'], 'sheet_label': request.get('sheet_label')}
     split = p.get('packaging') == 'per_page'
     selected = p.get('selected_pages')
     selected_set = None if selected is None else set(selected)
@@ -452,6 +461,8 @@ def export_pdf(request, destination):
                 draw_page(pdf, page, reverse, p, prepared)
             pdf.save()
     artwork = artwork_report(pages[0][1], p, prepared) if p.get('artwork_trial') else None
+    if artwork and len(pages) > 1:
+        artwork['by_page'] = {str(number): artwork_report(page, p, prepared) for number, page, _ in pages}
     return dict(images=len(sources), cache_hits=hits, image_workers=workers, page_workers=page_workers, artwork=artwork,
                 pages=archive_pages(destination) if split else [],
                 prepare_seconds=round(prepared_at-started, 3), total_seconds=round(time.monotonic()-started, 3))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import {createStudio} from '../server.mjs';
 import {makeWidePopOutJob,planCut} from '../print-cut.mjs';
 import {PortraitProtocol} from '../portrait4.mjs';
 import {compilePopOutPaths,REVERSE_POP_OUT_PROFILE} from '../portrait4-popout.mjs';
+import {ProductionSettings} from '../production-settings.mjs';
 
 const settings={production_mode:'cut',cut_artwork_trial:true,download_mode:'link'};
 const device='1'.repeat(32),firmware=REVERSE_POP_OUT_PROFILE.firmware;
@@ -60,10 +61,42 @@ test('reverse artwork job reproduces the complete historical command stream offl
     'bd6fbe929415636563534eec9c926d1a2b65fb59babe44101b0ba4fa63db2ab1');
 });
 
+test('production carries the same seven slots through large jobs and cuts only occupied slots',()=>{
+  const baseline=planCut(settings,[{name:'Card',quantity:7}]);
+  const historical=makeWidePopOutJob(baseline,1,device,{order:'reverse'});
+  const production={...settings,cut_artwork_production:true,cut_artwork_enlarge:true,cut_artwork_method:'off'};
+  for(const quantity of [7,8,10,14,15,70,100,1000]){
+    const plan=planCut(production,[{name:'Card',quantity}]);
+    assert.equal(plan.pages.length,Math.ceil(quantity/7));
+    assert.deepEqual(plan.compensation,{method:'auto',enlarge:false});
+    assert.deepEqual(plan.sheets[0],baseline.sheets[0]);
+    assert.deepEqual(plan.pages[0],baseline.pages[0]);
+    for(const sheet of plan.sheets){
+      const count=Math.min(7,quantity-(sheet.number-1)*7);
+      const job=makeWidePopOutJob(plan,sheet.number,device,{order:'reverse'});
+      assert.deepEqual(job.paths,historical.paths.slice(-count));
+    }
+  }
+  for(let count=1;count<=7;count++){
+    const plan=planCut(production,[{name:'Card',quantity:count}]);
+    const job=makeWidePopOutJob(plan,1,device,{order:'reverse'});
+    assert.deepEqual(job.paths,historical.paths.slice(-count));
+    if(process.env.CARD_STUDIO_PORTRAIT_HELPER){
+      const input=Buffer.concat(compilePopOutPaths(job.paths,REVERSE_POP_OUT_PROFILE)).toString('base64')+'\n';
+      const result=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-reverse'],
+        {input,encoding:'utf8',timeout:5000,windowsHide:true});
+      assert.equal(result.status,0,result.error?.message??result.stdout);
+      assert.equal(result.stdout.trim(),'OK');
+    }
+  }
+});
+
 test('imported artwork renders, previews, queues to Epson and cuts only through the supervised reverse gate',async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'card-studio-artwork-'));
   const printer={name:'Epson ET-2900 fixture',driver:'Fixture'};
   const passes=[],prints=[];
+  let failRegistration=false;
+  let cuts=0;
   const app=createStudio({library:directory,seed:false,accessEnvironment:{},
     listPrinters:async()=>[printer],
     submitPrint:async(config,filename,member)=>{
@@ -76,11 +109,12 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     },
     nativeCutter:{available:true,
       discover:async()=>({devices:[]}),
+      discoverPopOut:async()=>[{id:device}],
       probePopOut:async id=>({device:id,firmware,status:'unloaded'}),
       sessionPopOut:async(job,mode,_signal,run)=>{
-        assert.equal(digest(job),reverseHash);
-        passes.push(mode);
-        return run({registerPopOut:async()=>true,cutPopOut:async()=>({observed:true})});
+        if(job.paths.length===7)assert.equal(digest(job),reverseHash);
+        passes.push([mode,job.paths.length]);
+        return run({registerPopOut:async()=>!failRegistration,cutPopOut:async()=>{cuts++;return {observed:true};}});
       }},
   });
   try{
@@ -106,9 +140,12 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     assert.equal(preview.pages[0].cards.every(card=>card.face==='front'),true);
     const prepared=await post('print/pdf',{...request,cut_preview_signature:preview.signature});
     const batch=prepared.batch_id,native='production/native/'+batch+'/1',sheet='production/sheet/'+batch+'/1';
+    const inspection='production/artwork-inspection/'+batch+'/1';
     const read=async()=>await (await fetch(origin+'/api/production/batch/'+batch)).json();
     const detail=await read();
     assert.equal(detail.artworkTrial,true);
+    assert.equal((await post('production/artwork-batches',{}))[0].id,batch);
+    await post(inspection,{confirm:true,result:'accepted'},400);
     assert.deepEqual(detail.artwork.methods,Array(7).fill('black'));
     assert.equal(detail.popOutBench,false);
     assert.equal(prints.length,0);
@@ -134,8 +171,58 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     await post(native,{...confirm,mode:'trial'},202);
     await waitFor('native-await-inspection');
     await post(native,{...confirm,mode:'trial'},400);
-    assert.deepEqual(passes,['scan','trial']);
+    await post(inspection,{confirm:false,result:'accepted'},400);
+    await post(inspection,{confirm:true,result:'accepted',notes:'Operator accepted appearance.'});
+    assert.equal((await read()).sheets[0].state,'completed-operator');
+    assert.equal(app.store.get("SELECT COUNT(*) AS n FROM cut_validations").n,0);
+    assert.deepEqual({...app.store.get("SELECT status,measured_error FROM cut_native_jobs WHERE mode='trial' AND batch_id=?",batch)},
+      {status:'artwork-accepted',measured_error:null});
+    await post(inspection,{confirm:true,result:'accepted'},400);
+    assert.deepEqual(passes,[['scan',7],['trial',7]]);
     assert.equal(prints.length,1);
+
+    const fixturePreset=Buffer.alloc(100,2).toString('base64');
+    const driver=new ProductionSettings(app.store).saveDriverPreset('koala-matless',printer,fixturePreset);
+    const preset=driver.materials['koala-matless'].driverPreset;
+    const job=await post('print/pdf',{...settings,cut_artwork_production:true,
+      items:[{id:tray.items[0].id,quantity:9}],cut_printer:printer.name,
+      cut_printer_settings:JSON.stringify([printer.driver,'Premium Photo Paper Glossy','high','color',false,100,false,preset])});
+    const cut=sheetNumber=>'production/artwork-cut/'+job.batch_id+'/'+sheetNumber;
+    const print=sheetNumber=>'production/print/'+job.batch_id+'/'+sheetNumber;
+    const inspect=sheetNumber=>'production/artwork-inspection/'+job.batch_id+'/'+sheetNumber;
+    const readJob=async()=>await (await fetch(origin+'/api/production/batch/'+job.batch_id)).json();
+    const waitForSheet=async(number,state)=>{
+      for(let i=0;i<60;i++){if((await readJob()).sheets[number-1].state===state)return;await delay(10);}
+      assert.fail('Sheet did not reach '+state);
+    };
+    const jobDetail=await readJob();
+    assert.equal(jobDetail.artworkProduction,true);
+    assert.equal(jobDetail.artworkPrinter,printer.name);
+    assert.deepEqual(jobDetail.sheets.map(s=>s.cards.length),[7,2]);
+    assert.equal((await post('production/artwork-hardware',{checkEmpty:true})).cutter,'ready');
+    await post(cut(1),{confirm:true},400);
+    const printing={side:'front',confirm:true};
+    await post(print(1),printing);
+    await post(print(2),printing);
+    assert.equal(prints.at(-1).driverSettings,fixturePreset);
+    await post(print(2),printing,400);
+    await post(cut(2),{confirm:true},400);
+    failRegistration=true;
+    await post(cut(1),{confirm:true},202);
+    await waitForSheet(1,'inspection-required');
+    assert.equal(cuts,1);
+    await post(cut(1),{confirm:true},400);
+    await post('production/artwork-retry-registration/'+job.batch_id+'/1',{confirm:true});
+    failRegistration=false;
+    await post(cut(1),{confirm:true},202);
+    await waitForSheet(1,'native-await-inspection');
+    await post(cut(1),{confirm:true},400);
+    await post(inspect(1),{confirm:true,result:'accepted'});
+    await post(cut(2),{confirm:true},202);
+    await waitForSheet(2,'native-await-inspection');
+    await post(inspect(2),{confirm:true,result:'accepted'});
+    assert.deepEqual(passes.slice(-3),[['trial',7],['trial',7],['trial',2]]);
+    assert.equal(cuts,3);
   }finally{
     await app.close();
     fs.rmSync(directory,{recursive:true,force:true});

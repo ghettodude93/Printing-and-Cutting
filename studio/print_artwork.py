@@ -6,6 +6,7 @@ from PIL import Image, ImageOps
 
 
 TARGET_MM = 2.0
+BLACK_TARGET_MM = 2.5
 METHODS = (None, 'black', 'edge', 'mirror')
 
 
@@ -92,8 +93,8 @@ def subtract(pieces, blocked):
     return result
 
 
-def expand(rectangle):
-    return tuple(value + (-TARGET_MM if i < 2 else TARGET_MM) for i, value in enumerate(rectangle))
+def expand(rectangle, distance):
+    return tuple(value + (-distance if i < 2 else distance) for i, value in enumerate(rectangle))
 
 
 def split_overlap(a, b, overlap):
@@ -109,7 +110,8 @@ def split_overlap(a, b, overlap):
 
 def artwork_regions(trims, colors, printable, exclusions):
     """Return disjoint per-card clips except where compatible dark waste can overlap."""
-    extended = list(map(expand, trims))
+    extended = [expand(trim, BLACK_TARGET_MM if color is not None else TARGET_MM)
+                for trim, color in zip(trims, colors)]
     regions, conflicts, limited = [], {}, set()
     for i, own in enumerate(trims):
         frame = intersect(extended[i], printable)

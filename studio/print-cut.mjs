@@ -366,21 +366,34 @@ export function makePopOutSpecimenJob(plan,number,device){
     paths:[cutPolyline(trim,plan.radius).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)])]};
 }
 
+// These are the occupied prefixes of the original seven slots, in reverse order.
+const reverseArtworkHashes=[
+  'b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4',
+  'c75b81738d816a4ef00c5911528b84e926d3b3ac8e389e0ee726350d35280fa8',
+  '01a34329aed54e05722d7d2452e358f7d1b4e6983b8c4d2b1a04358c78cc201a',
+  '5fb2330f1437f4c7d2753d925e8ea8f6a6d29204a19b55285d701bbdb034165c',
+  'c4d719671c7db311f8e7f60fe3005d707659b9301b049869dc8ded7618a0db81',
+  '9c559b47593fafc318dfe124ccd26e43daf0a50dc6d7f01c9e20ac427676f2c0',
+  'fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c',
+];
+
 export function makeWidePopOutJob(plan,number,device,{reverse=false,order=reverse?'reverse':'forward'}={}){
   const profile=widePopOutProfile(order);
-  const sheet=plan.sheets[0],page=plan.pages[0],reg=plan.settings.registration;
-  const count=sheet?.sheet_trims?.length;
-  const artwork=plan.artwork_trial===true;
+  const sheet=plan.sheets[number-1],page=plan.pages[number-1],reg=plan.settings.registration;
+  const count=sheet?.sheet_trims?.length,artwork=plan.artwork_trial===true;
+  const production=artwork&&plan.artwork_production===true;
+  const expected=production?Math.min(profile.slots.length,plan.count-(number-1)*profile.slots.length):plan.count;
   if(!isMatless(plan)||(artwork?order!=='reverse'||Boolean(plan.diagnostic):plan.diagnostic!==profile.diagnostic)||!plan.settings.pop_out_wide||
     plan.paper!=='Letter'||plan.landscape||plan.face_mode!=='fronts'||plan.width!==215.9||plan.height!==279.4||
     plan.card_width!==63||plan.card_height!==88||plan.radius!==2.5||plan.bleed!==.5||plan.gap!==1||
-    plan.capacity!==profile.slots.length||plan.sheets.length!==1||plan.pages.length!==1||number!==1||
-    sheet?.number!==1||sheet.front!==1||sheet.back!==null||page?.number!==1||page.sheet!==1||
+    plan.capacity!==profile.slots.length||plan.sheets.length!==plan.pages.length||
+    (production?plan.sheets.length!==Math.ceil(plan.count/profile.slots.length):plan.sheets.length!==1||number!==1)||
+    !Number.isInteger(number)||sheet?.number!==number||sheet.front!==number||sheet.back!==null||page?.number!==number||page.sheet!==number||
     reg?.id!==WIDE_POP_OUT_PROFILE.id||reg.left!==profile.marks.left||reg.top!==profile.marks.top||
     reg.span_x!==profile.span[1]/20||reg.span_y!==profile.span[0]/20||
     fingerprint(page.marks)!==fingerprint(specimenMarks(profile))||
-    !count||count>profile.slots.length||(profile.sequence&&count!==profile.slots.length)||
-    plan.count!==count||page.cards.length!==count||!isDeviceId(device))
+    !count||count>profile.slots.length||(!production&&profile.sequence&&count!==profile.slots.length)||
+    expected!==count||page.cards.length!==count||!isDeviceId(device))
     throw Error('Use the original supervised wide Letter Pop Out test sheet.');
   const trims=profile.slots.slice(0,count).map(({x,y,rotation})=>rotation?rect(x,y,88,63):rect(x,y,63,88));
   const printed=trims.map((trim,i)=>({trim,bleed:grow(trim,.5),rotation:profile.slots[i].rotation}));
@@ -388,13 +401,13 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false,order=revers
     fingerprint(page.cards.map(({trim,bleed,rotation})=>({trim,bleed,rotation})))!==fingerprint(printed)||
     fingerprint(sheet.paths)!==fingerprint(trims.map(trim=>roundedPath(trim,2.5))))
     throw Error('The printed and cut paths must match the approved test positions.');
-  const ordered=profile.sequence?profile.sequence.map(number=>trims[number-1]):trims;
+  const ordered=profile.sequence?profile.sequence.filter(slot=>slot<=count).map(slot=>trims[slot-1]):trims;
   const job={device,firmware:profile.firmware,protocol:profile.id,profile:profile.id,
     media_handling:MATLESS_POP_OUT,signature:plan.signature,tool:profile.tool,
     paths:ordered.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
   if(artwork){
     const hash=createHash('sha256').update(Buffer.concat(compilePopOutPaths(job.paths,profile))).digest('hex');
-    if(hash!=='fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c')
+    if(hash!==reverseArtworkHashes[count-1])
       throw Error('The artwork sheet must reproduce the historical reverse-order cut exactly.');
   }
   return job;
@@ -448,6 +461,7 @@ function findLayout(base,input,selection,target,records,allowAlternative){
 
 export function planCut(input,entries,records=[],{allowAlternative=false,popOutSpecimen=false,popOutWide=false}={}){
   const artwork=input.cut_artwork_trial===true&&!popOutSpecimen&&!popOutWide;
+  const artworkProduction=artwork&&input.cut_artwork_production===true;
   if(artwork){
     input={...input,paper:'Letter',cut_media_handling:MATLESS_POP_OUT,cut_preset:'authentic',cut_radius:2.5,
       cut_bleed:.5,cut_gap:1,cut_landscape:false,face_mode:'fronts',cut_layout:'custom',cut_capacity:7,
@@ -471,10 +485,11 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
   const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
   const count=printCount(entries,base),limit=base.face_mode==='separate'?2000:1000;
-  if(artwork&&count!==7)throw Error('Select exactly seven card fronts for the supervised artwork sheet.');
+  if(artwork&&!artworkProduction&&count!==7)throw Error('Select exactly seven card fronts for the supervised artwork sheet.');
+  if(artworkProduction&&!count)throw Error('Add at least one card front to prepare a Print & Cut job.');
   const compensation=artwork?{
-    method:choice(input.cut_artwork_method??'auto',['auto','edge','mirror','off'],'artwork compensation'),
-    enlarge:input.cut_artwork_enlarge===true,
+    method:artworkProduction?'auto':choice(input.cut_artwork_method??'auto',['auto','edge','mirror','off'],'artwork compensation'),
+    enlarge:!artworkProduction&&input.cut_artwork_enlarge===true,
   }:null;
   if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
   const target=selection==='custom'?number(input.cut_capacity??6,1,MAX_SLOTS,'Custom capacity'):Number(selection);
@@ -537,7 +552,8 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const layoutProfile=REGISTRATION_PROFILES.find(p=>p.inset===c.inset&&p.arm===c.arm&&p.stroke===c.stroke);
   const nativeProfile=portraitRegistration(g.registration,c.paper);
   return {schema:SCHEMA,mode:'cut',settings,selection,signature:artwork?fingerprint({signature,compensation}):signature,
-    ...(artwork?{artwork_trial:true,compensation}:{}),validation:g.proof?null:validation,stale,capacity,custom_placements,
+    ...(artwork?{artwork_trial:true,compensation}:{}),...(artworkProduction?{artwork_production:true}:{}),
+    validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,
     maximum_validated:maximumValidated,registration_profile:popOutWide?'Captured wide Letter marks':
       (g.proof?layoutProfile:nativeProfile)?.name??'Manual marks',

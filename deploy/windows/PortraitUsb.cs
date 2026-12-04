@@ -213,7 +213,15 @@ internal static class PortraitUsb
         private const string SpecimenHash="aeb23851855c6a1f33f136dda301c72ceec659f5993a0d3f39235422eeb31674";
         private static readonly int[] PacketLengths={122,119,126,128,7};
         private static readonly int[] WideLengths={501,1002,1503,2003,2503,3003,3503};
-        private const string ReverseWideHash="fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c";
+        private static readonly string[] ReverseWideHashes={
+            "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
+            "c75b81738d816a4ef00c5911528b84e926d3b3ac8e389e0ee726350d35280fa8",
+            "01a34329aed54e05722d7d2452e358f7d1b4e6983b8c4d2b1a04358c78cc201a",
+            "5fb2330f1437f4c7d2753d925e8ea8f6a6d29204a19b55285d701bbdb034165c",
+            "c4d719671c7db311f8e7f60fe3005d707659b9301b049869dc8ded7618a0db81",
+            "9c559b47593fafc318dfe124ccd26e43daf0a50dc6d7f01c9e20ac427676f2c0",
+            "fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c"
+        };
         private const string TopRowSpeed2Hash="99ff4b3318f13a247003955767198f003f2ff09524447e0e150b1507272271a2";
         private static readonly string[] WideHashes={
             "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
@@ -261,13 +269,13 @@ internal static class PortraitUsb
         {
             int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
             if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502) ||
-                (order!=PopOutOrder.Forward && prefix!=WideLengths.Length-1))
+                (order==PopOutOrder.TopRowSpeed2 && prefix!=WideLengths.Length-1))
                 throw new IOException("Invalid supervised Pop Out specimen submission.");
             using (var sha=SHA256.Create())
             {
                 string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
                 string approved=order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
-                    order==PopOutOrder.Reverse ? ReverseWideHash : wide ? WideHashes[prefix] : SpecimenHash;
+                    order==PopOutOrder.Reverse ? ReverseWideHashes[prefix] : wide ? WideHashes[prefix] : SpecimenHash;
                 if (digest!=approved)
                     throw new IOException("The contour does not match the approved Pop Out specimen.");
             }

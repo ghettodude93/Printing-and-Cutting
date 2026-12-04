@@ -17,8 +17,18 @@ try{
   execFileSync(python,['-c','from PIL import Image; import sys; Image.new("RGB",(315,440),"navy").save(sys.argv[1])',image]);
   const cutterId='baa33ebb118780af90077a44e17900c0';
   let cutRequests=0;
+  const guidedModes=[];
   const nativeCutter={available:true,bench:true,
     discover:async()=>({devices:[{id:cutterId,model:'Portrait 4 fixture'}],bench:true,message:'Fixture ready.'}),
+    discoverPopOut:async()=>[{id:cutterId}],
+    probePopOut:async device=>({device,firmware:'Portrait 4 V1.05',status:'unloaded'}),
+    sessionPopOut:async(job,mode,_signal,work)=>{
+      assert.deepEqual(job.tool,{depth:5,force:20,speed:3,passes:1});
+      assert.equal(job.paths.length,7);
+      assert.match(job.profile,/-wide-reverse$/);
+      guidedModes.push(mode);
+      return work({registerPopOut:async()=>true,cutPopOut:async()=>({observed:true})});
+    },
     session:async(id,_signal,work)=>{
       assert.equal(id,cutterId);
       return work({firmware:async()=>'Portrait 4 V1.05',status:async()=>'ready',
@@ -133,6 +143,29 @@ try{
   await page.setViewportSize({width:390,height:850});
   const layout=await page.locator('#print-form').evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth}));
   assert.ok(layout.scroll<=layout.width+2);
+  await page.setViewportSize({width:1300,height:1000});
+  await page.keyboard.press('Escape');
+  const deck=app.store.deck(id);
+  const bootstrap=await (await page.request.get(host+'/api/bootstrap')).json();
+  const tray=await page.request.post(host+'/api/print-tray',{headers:{'X-Studio-Token':bootstrap.token},data:{
+    items:[{version_id:deck.cards[0].active_version_id,art_set_id:deck.active_art_set_id,quantity:7}],
+  }});
+  assert.equal(tray.status(),201);
+  await page.goto(host+'/#print');
+  await page.getByRole('button',{name:'Print & Cut',exact:true}).click();
+  await page.getByRole('heading',{name:'Ready to print'}).waitFor();
+  if(process.env.CARD_STUDIO_GUIDED_SCREENSHOT)await page.screenshot({path:process.env.CARD_STUDIO_GUIDED_SCREENSHOT});
+  const guidedPDF=await page.getByRole('link',{name:'Open printable PDF'}).getAttribute('href');
+  assert.equal((await page.request.get(host+guidedPDF)).headers()['content-type'],'application/pdf');
+  await page.getByRole('button',{name:'I have this printed sheet'}).click();
+  assert.deepEqual(guidedModes,[]);
+  await page.getByRole('button',{name:'Cut',exact:true}).click();
+  await page.getByRole('heading',{name:'Cut complete'}).waitFor();
+  await page.getByRole('button',{name:'Finish job'}).click();
+  await page.getByRole('heading',{name:'Complete',exact:true}).waitFor();
+  await page.getByRole('link',{name:'All sheets'}).click();
+  await page.locator('.guided-saved').filter({hasText:'Accepted'}).first().waitFor();
+  assert.deepEqual(guidedModes,['trial']);
   assert.deepEqual(browserErrors,[]);
   console.log('Print & Cut Edge workflow passed, including native queue controls against a protocol fixture.');
 }finally{

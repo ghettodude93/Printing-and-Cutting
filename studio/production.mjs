@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -117,6 +117,13 @@ export class Production{
       JSON.stringify(scope)).map(b=>({...b,validation:b.validation?JSON.parse(b.validation).kind:null}));
   }
 
+  listArtwork(){
+    return this.store.all(`SELECT b.id,b.label,b.created_at,s.state FROM cut_batches b
+      JOIN cut_sheets s ON s.batch_id=b.id AND s.number=1
+      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder')='reverse'
+      ORDER BY b.created_at DESC,b.id DESC LIMIT 30`);
+  }
+
   batch(id){
     if(typeof id!=='string'||!uuid.test(id))throw Error('Unknown production batch.');
     const row=this.store.get('SELECT * FROM cut_batches WHERE id=?',id);
@@ -132,6 +139,7 @@ export class Production{
       nativeAvailable:this.native?.available===true,
       sheets:this.store.all(`SELECT s.number,s.front,s.back,s.front_output,s.back_output,s.state,s.changed_at,s.sim_status,
         (SELECT j.mode FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_mode,
+        (SELECT j.status FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_status,
         (SELECT j.detail FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_detail
         FROM cut_sheets s WHERE batch_id=? ORDER BY number`,id)};
   }
@@ -249,7 +257,12 @@ export class Production{
       AND protocol=? AND status='measured' AND mode='trial' AND path_count=1 LIMIT 1`,job.device,job.firmware,PORTRAIT_PROTOCOL));
   }
 
-  beginNative(id,n,request,job){
+  startArtwork(id,n,{confirm},job,{submitted=false}={}){
+    return this.beginNative(id,n,{confirm,mode:'trial',matlessSetup:true,wideClearance:true},job,
+      {artworkRun:true,submitted});
+  }
+
+  beginNative(id,n,request,job,{artworkRun=false,submitted=false}={}){
     const popOut=popOutProfile(job.protocol),wide=Boolean(popOut?.slots);
     if(isMatless(job)&&!popOut)throw Error(MATLESS_PROTOCOL_PENDING);
     const {confirm,mode,manualDepth,loadAndCut,matlessSetup,wideClearance}=request;
@@ -261,10 +274,12 @@ export class Production{
         throw Error('The native cut order must match the saved calibration attempt.');
     }
     const trusted=this.preferences?.read().cutter;
+    if(artworkRun&&(popOut!==REVERSE_POP_OUT_PROFILE||mode!=='trial'))
+      throw Error('Use the saved reverse-order artwork profile.');
     if(popOut&&(mode==='cut'||!['scan','trial'].includes(mode)||matlessSetup!==true||
       this.popOutBench?.device!==job.device||this.popOutBench?.firmware!==job.firmware||
       job.paths.length<1||job.paths.length>(wide?WIDE_POP_OUT_PROFILE.slots.length:1)||
-      (popOut.sequence&&job.paths.length!==WIDE_POP_OUT_PROFILE.slots.length)))
+      (!artworkRun&&popOut.sequence&&job.paths.length!==WIDE_POP_OUT_PROFILE.slots.length)))
       throw Error('Use a supervised Pop Out session and confirm the loaded Letter specimen and cutter setup.');
     if(wide&&mode==='trial'&&wideClearance!==true)
       throw Error('Confirm the seven-card proof clears both pinch rollers and the cutting channel before fitting the blade.');
@@ -289,11 +304,16 @@ export class Production{
       throw Error('Production cutting requires a measured cutter qualification and native validation for this exact layout.');
     const attempt=this.store.transaction(()=>{
       const sheet=this.sheet(id,n);
-      const combined=mode==='cut'&&loadAndCut===true&&sheet.state==='printed-confirmed';
+      const combined=artworkRun?(sheet.state==='printed-confirmed'||
+        submitted&&['export-ready','reprinted'].includes(sheet.state)):
+        mode==='cut'&&loadAndCut===true&&sheet.state==='printed-confirmed';
+      if(artworkRun&&(!combined||this.store.get(`SELECT 1 FROM cut_sheets
+        WHERE batch_id=? AND number<? AND state<>'completed-operator' LIMIT 1`,id,n)))
+        throw Error('Load this printed sheet after finishing the preceding sheets.');
       if(!combined&&!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
-      if(mode==='trial'&&!qualified&&sheet.state!=='native-registered')
+      if(mode==='trial'&&!qualified&&!artworkRun&&sheet.state!=='native-registered')
         throw Error('Run a successful registration-only scan on this sheet before the first test cut.');
-      if(popOut&&mode==='trial'&&!this.store.get(`SELECT 1 FROM cut_native_jobs WHERE batch_id=? AND number=? AND device=?
+      if(popOut&&mode==='trial'&&!artworkRun&&!this.store.get(`SELECT 1 FROM cut_native_jobs WHERE batch_id=? AND number=? AND device=?
         AND signature=? AND protocol=? AND mode='scan' AND status='registered' LIMIT 1`,id,n,job.device,job.signature,job.protocol))
         throw Error('Run a successful native scan on this specimen with the authorized cutter first.');
       if(this.store.get("SELECT 1 FROM cut_sheets WHERE state IN ('native-registering','native-cutting') LIMIT 1"))
@@ -351,6 +371,40 @@ export class Production{
   cancelNative(id,n,confirm){
     if(confirm!==true||this.activeNative?.id!==id||this.activeNative.n!==n)throw Error('This native operation is no longer active.');
     this.activeNative.abort.abort();
+    return this.detail(id);
+  }
+
+  recordArtworkInspection(id,n,{confirm,result,notes=''}){
+    if(this.activeNative||confirm!==true||!['accepted','needs-review'].includes(result)||
+      typeof notes!=='string'||notes.length>240)
+      throw Error('Confirm what you observed on the finished artwork sheet.');
+    this.store.transaction(()=>{
+      if(this.sheet(id,n).state!=='native-await-inspection')
+        throw Error('This artwork sheet is no longer awaiting inspection.');
+      const job=this.store.get(`SELECT id FROM cut_native_jobs WHERE batch_id=? AND number=? AND mode='trial'
+        AND protocol=? AND status='await-inspection' AND path_count BETWEEN 1 AND 7 ORDER BY id DESC LIMIT 1`,
+      id,n,REVERSE_POP_OUT_PROFILE.id);
+      if(!job)throw Error('No completed seven-card cutter run could be verified for this sheet.');
+      const accepted=result==='accepted',detail=notes.trim()||
+        (accepted?'Operator accepted the artwork result.':'Operator found an issue during artwork inspection.');
+      this.store.run('UPDATE cut_native_jobs SET status=?,detail=?,changed_at=? WHERE id=?',
+        accepted?'artwork-accepted':'artwork-review',detail,at(),job.id);
+      this.store.run('UPDATE cut_sheets SET state=?,changed_at=? WHERE batch_id=? AND number=?',
+        accepted?'completed-operator':'inspection-required',at(),id,n);
+      this.event(id,n,accepted?'native-artwork-accepted':'native-artwork-review',detail);
+    },{immediate:true});
+    return this.detail(id);
+  }
+
+  retryArtworkRegistration(id,n,{confirm}){
+    if(this.activeNative||this.probeAbort||confirm!==true)throw Error('Inspect the sheet before retrying registration.');
+    this.store.transaction(()=>{
+      const latest=this.store.get('SELECT status FROM cut_native_jobs WHERE batch_id=? AND number=? ORDER BY id DESC LIMIT 1',id,n);
+      if(this.sheet(id,n).state!=='inspection-required'||latest?.status!=='registration-failed')
+        throw Error('Only a failed registration can be retried on this sheet.');
+      this.store.run("UPDATE cut_sheets SET state='printed-confirmed',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
+      this.event(id,n,'native-artwork-registration-retry','Operator inspected the uncut sheet.');
+    },{immediate:true});
     return this.detail(id);
   }
 

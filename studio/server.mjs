@@ -142,6 +142,15 @@ export function createStudio(options = {}) {
     const scope=JSON.parse(production.batch(batchId).scope);
     return plan.artwork_trial===true&&scope.artworkTrial===true&&scope.popOutOrder==='reverse';
   }
+  function savedArtworkProduction(batchId,plan){
+    return plan.artwork_production===true&&savedArtworkTrial(batchId,plan)&&
+      JSON.parse(production.batch(batchId).scope).artworkProduction===true;
+  }
+  function frontPrintStatus(batchId,sheet){
+    const job=spool.latest(batchId,sheet.front);
+    if(job&&sheet.state==='reprinted'&&job.created<=sheet.changed_at)return 'reprint-requested';
+    return job?.status??null;
+  }
   async function printPreview(settings,resolved){
     if(settings.production_mode==='cut'){
       const plan=planCut(settings,resolved.entries,production.validations(),{allowAlternative:true});
@@ -181,7 +190,7 @@ export function createStudio(options = {}) {
     if(!proofOnly&&missing.length&&!settings.skip_missing)throw new HttpError(400,'Generate the missing cards or enable “Skip cards without images”.',missing.map(message=>({line:0,message})));
     if(!proofOnly&&!entries.length)throw new HttpError(400,'No card images are selected to print.');
     for(const entry of entries)for(const filename of [entry.image_path,entry.back_path].filter(Boolean))if(!isAssetPath(filename))throw new HttpError(400,'A card image is outside the library.');
-    if(cut&&!plan.validation){
+    if(cut&&!plan.validation&&!plan.artwork_production){
       if(plan.sheets.filter(s=>picked.has(s.front)||picked.has(s.back)).length>3)
         throw new HttpError(400,'For an unvalidated layout, choose PDF pages for up to three physical trial sheets per export.');
     }
@@ -198,6 +207,7 @@ export function createStudio(options = {}) {
     const input=path.join(directory,exportId+'.json'),output=path.join(directory,exportId+extension);
     const downloadName=title+(cut?'-print-cut-'+exportId.slice(0,8):split?'-print-pages':'-print')+extension;
     const saved={deck_name:label,download_name:downloadName,print_scope:resolved.print_scope,settings,entries,plan};
+    if(plan.artwork_production&&plan.sheets.length>1)saved.sheet_label=exportId.slice(0,8);
     const temporary=cut?path.join(directory,exportId+'.pending.json'):input;
     try{
       fs.writeFileSync(temporary,JSON.stringify(saved));
@@ -209,7 +219,8 @@ export function createStudio(options = {}) {
         saved.input_fingerprint=sourceFingerprint;saved.artifact_hash=await artifactHash(output);
         if(plan.artwork_trial)saved.artwork=render.artwork;
         fs.writeFileSync(temporary,JSON.stringify(saved));fs.renameSync(temporary,input);
-        const scope=plan.artwork_trial?{...resolved.print_scope,artworkTrial:true,popOutOrder:'reverse'}:resolved.print_scope;
+        const scope=plan.artwork_trial?{...resolved.print_scope,artworkTrial:true,popOutOrder:'reverse',
+          ...(plan.artwork_production?{artworkProduction:true}:{})}:resolved.print_scope;
         production.register(exportId,label,scope,plan,saved.artifact_hash,saved.pages??null);
       }else{
         if(split)fs.writeFileSync(input,JSON.stringify(saved));
@@ -253,6 +264,10 @@ export function createStudio(options = {}) {
         if(parts[3]==='pages'&&parts.length===5){
           const page=saved.pages?.find(page=>String(page.number)===parts[4]);
           if(!page)throw new HttpError(404,'Print page not found.');
+          if(!publicMode&&saved.plan?.artwork_production&&url.searchParams.get('preview')==='1'){
+            res.setHeader('X-Frame-Options','SAMEORIGIN');
+            res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'self'");
+          }
           return file(res,filename,url.searchParams.get('view')==='1'?null:page.name,page,req.headers.range||'');
         }
         if(parts[3]==='view'&&parts.length===4){
@@ -371,20 +386,97 @@ export function createStudio(options = {}) {
         }
         if(action==='popout-bench'&&parts.length===3&&req.method==='POST')
           return send(res,200,production.enablePopOutBench(await body(req)));
+        if(action==='artwork-batches'&&parts.length===3&&req.method==='POST'){
+          await body(req);
+          return send(res,200,production.listArtwork());
+        }
+        if(action==='artwork-hardware'&&parts.length===3&&req.method==='POST'){
+          const {checkEmpty}=await body(req),configured=preferences.read();
+          const [printerResult,deviceResult]=await Promise.allSettled([listPrinters(),nativeCutter.discoverPopOut?.()]);
+          const printers=(printerResult.value??[]).filter(q=>/ET[- ]?2900/i.test(q.name+' '+q.driver));
+          const devices=deviceResult.value??[];
+          const printer=configured.queue?printers.find(q=>q.name===configured.queue&&q.driver===configured.printerDriver):
+            printers.length===1?printers[0]:null;
+          let cutter=devices.length===1?'connected':devices.length?'multiple':'disconnected';
+          const device=devices.length===1?devices[0].id:null;
+          if(production.activeNative)cutter='busy';
+          else if(device&&production.popOutBench?.device===device)cutter='ready';
+          else if(checkEmpty===true&&device&&!production.probeAbort){
+            try{
+              const response=await production.probe(device,{popOut:true});
+              if(response.firmware!=='Portrait 4 V1.05')cutter='firmware';
+              else if(response.status==='unloaded'){
+                production.enablePopOutBench({device,confirm:true});
+                cutter='ready';
+              }else cutter=response.status==='moving'?'busy':'unload';
+            }catch{cutter='connection-error';}
+          }
+          return send(res,200,{printer:printer?.name??'',printerStatus:printer?.status??'',cutter});
+        }
+        if(action==='artwork-printer'&&parts.length===3&&req.method==='POST'){
+          const {confirm,batch}=await body(req);
+          if(confirm!==true)throw new HttpError(400,'Confirm that you want to save the Epson choices in Card Studio.');
+          const {saved}=await checkedCutExport(batch,await savedPrintExport(batch));
+          if(!savedArtworkProduction(batch,saved.plan))throw new HttpError(409,'Open a Print & Cut production job.');
+          const before=preferences.read(),queue=(await listPrinters()).find(q=>q.name===saved.plan.profile.printer&&
+            /ET[- ]?2900/i.test(q.name+' '+q.driver));
+          if(!queue||before.queue&&before.queue!==queue.name)
+            throw new HttpError(409,'The Epson for this job is unavailable. Check the saved printer in Settings.');
+          const data=await captureWindowsPrinter(root,queue.name,{prompt:true});
+          if(!data)return send(res,200,{saved:false});
+          if(preferences.read().revision!==before.revision)
+            throw new HttpError(409,'Printer settings changed while the dialog was open. Open the Epson setup again.');
+          if(before.queue!==queue.name||before.printerDriver!==queue.driver)
+            preferences.setPrinter(queue,before.printerConfirmed);
+          preferences.saveDriverPreset('koala-matless',queue,data);
+          return send(res,200,{saved:true});
+        }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           const matless=isMatless(saved.plan);
           const nativeConfigured=!matless&&Boolean(saved.plan.settings.native);
-          const trusted=preferences.read().cutter;
+          const preferencesNow=preferences.read(),trusted=preferencesNow.cutter;
           const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
           const calibrationKind=saved.plan.diagnostic??null;
-          const artworkTrial=savedArtworkTrial(batchId,saved.plan);
+          const artworkTrial=savedArtworkTrial(batchId,saved.plan),artworkProduction=savedArtworkProduction(batchId,saved.plan);
           const popOutSpecimen=artworkTrial||isPopOutCalibration(calibrationKind)&&calibration.artifactForRun(batchId)!==batchId;
-          const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
-          return send(res,200,{...batch,sheets,calibrationKind,matless,artworkTrial,artwork:saved.artwork,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
+          const sheets=batch.sheets.map(s=>({...s,printed_front:artworkProduction?frontPrintStatus(batchId,s):spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null,
+            cards:saved.plan.pages.find(p=>p.number===s.front)?.cards.map(card=>card.name)??[]}));
+          const directPrint=preferencesNow.printerConfirmed&&!publicMode;
+          let artworkPrinter='';
+          if(artworkTrial&&!publicMode&&(artworkProduction||directPrint)&&saved.plan.profile.printer===preferencesNow.queue&&
+            /ET[- ]?2900/i.test(preferencesNow.queue+' '+preferencesNow.printerDriver)){
+            let driver;
+            try{driver=JSON.parse(saved.plan.profile.printer_settings);}catch{/* Use the PDF if there is no captured preset. */}
+            const preset=preferencesNow.materials['koala-matless']?.driverPreset;
+            if(Array.isArray(driver)&&driver[0]===preferencesNow.printerDriver&&preset&&
+              (driver[7]===preset||artworkProduction&&!driver[7]))
+              artworkPrinter=preferencesNow.queue;
+          }
+          return send(res,200,{...batch,sheets,calibrationKind,matless,artworkTrial,artworkProduction,artworkPrinter,cardCount:saved.plan.count,
+            artwork:saved.artwork,directPrint,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
             nativeConfigured,popOutSpecimen,popOutBench:popOutSpecimen&&Boolean(production.popOutBench)&&!publicMode,
             requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
             nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
+        }
+        if(action==='artwork-inspection'&&parts.length===5&&req.method==='POST'){
+          const request=await body(req,4000),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(!savedArtworkTrial(batchId,saved.plan))throw new HttpError(409,'Open the saved seven-card artwork sheet.');
+          return send(res,200,production.recordArtworkInspection(batchId,Number(sheetNumber),request));
+        }
+        if(['artwork-cut','artwork-retry-registration'].includes(action)&&parts.length===5&&req.method==='POST'){
+          const request=await body(req,4000),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
+          if(!savedArtworkProduction(batchId,saved.plan))throw new HttpError(409,'Open the original Print & Cut production job.');
+          const number=Number(sheetNumber),sheet=production.sheet(batchId,number);
+          if(action==='artwork-retry-registration')return send(res,200,production.retryArtworkRegistration(batchId,number,request));
+          if(!production.popOutBench)throw new HttpError(409,'Check the empty Portrait 4 before loading the printed sheet.');
+          const devices=await nativeCutter.discoverPopOut();
+          if(spool.active)throw new HttpError(409,'Wait for the current print submission before cutting.');
+          if(devices.length!==1||devices[0].id!==production.popOutBench.device)
+            throw new HttpError(409,'The authorized Portrait 4 is disconnected. Reconnect it and check the empty cutter.');
+          const job=makeWidePopOutJob(saved.plan,number,production.popOutBench.device,{order:'reverse'});
+          const submitted=frontPrintStatus(batchId,production.sheet(batchId,number))==='submitted';
+          return send(res,202,production.startArtwork(batchId,number,request,job,{submitted}));
         }
         if(['print','print-status'].includes(action)&&parts.length===5&&req.method==='POST'){
           const request=await body(req),number=Number(sheetNumber),sheet=production.sheet(batchId,number);
@@ -393,8 +485,10 @@ export function createStudio(options = {}) {
           const page=request.side==='front'?sheet.front:sheet.back;
           const {saved,filename}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(action==='print-status')return send(res,200,await spool.status(batchId,page,saved.plan.profile.printer,request.cancel===true));
+          if(!['export-ready','reprinted'].includes(production.sheet(batchId,number).state))
+            throw new HttpError(409,'The sheet state changed. Check the current sheet before printing.');
           return send(res,200,await spool.print(batchId,page,{plan:saved.plan,filename,member:saved.pages?.find(p=>p.number===page),
-            confirmRetry:request.confirmRetry}));
+            artwork:saved.artwork?.by_page?.[page]??saved.artwork,sheetLabel:saved.sheet_label,confirmRetry:request.confirmRetry}));
         }
         if(action==='paths'&&parts.length===5&&req.method==='GET'){
           const sheet=production.sheet(batchId,Number(sheetNumber));
@@ -702,7 +796,7 @@ export function createStudio(options = {}) {
         const originalName=path.basename(filename);if(['image','frame','back-image','back-frame','thumb','back-thumb'].includes(parts[2]))filename=await borders.image(version,{back:parts[2].startsWith('back-'),frame:parts[2].endsWith('frame'),thumbnail:parts[2].endsWith('thumb')});
         return file(res,filename,url.searchParams.has('download') ? originalName : undefined);
       }
-      if(req.method==='GET' && ['/','/app.js','/official-printings.js','/print-studio.js','/print-cut.js','/production-settings.js','/analysis.js','/scenes.js','/frame-editor.js','/style-studio.js','/chat.js','/chat.css','/style.css'].includes(url.pathname))return file(res,path.join(root,'studio/public',url.pathname==='/'?'index.html':url.pathname.slice(1)));
+      if(req.method==='GET' && ['/','/app.js','/official-printings.js','/print-studio.js','/print-cut.js','/guided-cut.js','/guided-cut.css','/production-settings.js','/analysis.js','/scenes.js','/frame-editor.js','/style-studio.js','/chat.js','/chat.css','/style.css'].includes(url.pathname))return file(res,path.join(root,'studio/public',url.pathname==='/'?'index.html':url.pathname.slice(1)));
       throw new HttpError(404,'Not found.');
     } catch(e){if(!res.headersSent)send(res,e.status || 400,{error:e.message || 'Request failed.',...(e.details?{details:e.details}:{})});else res.end();}
   });

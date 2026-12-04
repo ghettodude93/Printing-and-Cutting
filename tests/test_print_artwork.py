@@ -55,3 +55,19 @@ class ArtworkTests(unittest.TestCase):
         self.assertFalse(covers(clips[0], 64.1, 40))
         self.assertFalse(covers(clips[1], 63.9, 40))
         self.assertTrue(covers(clips[1], 64.1, 40))
+
+    def test_only_dark_outer_edges_and_compatible_extra_waste_get_more_coverage(self):
+        trims = [(0, 0, 63, 88), (67.5, 0, 130.5, 88)]
+        printable = (-4, -4, 135, 94)
+        masks = [(-2.4, 20, -.8, 40)]
+        black = (14, 15, 16)
+        clips, conflicts, _ = artwork_regions(trims, [black, black], printable, masks)
+        self.assertEqual(conflicts, {})
+        self.assertTrue(covers(clips[0], -2.3, 50))
+        self.assertFalse(covers(clips[0], -2.6, 50))
+        self.assertFalse(covers(clips[0], -2.3, 30))
+        self.assertTrue(covers(clips[0], 65.25, 50))
+        self.assertTrue(covers(clips[1], 65.25, 50))
+        clips, _, _ = artwork_regions(trims, [None, None], printable, masks)
+        self.assertFalse(covers(clips[0], -2.3, 50))
+        self.assertFalse(covers(clips[0], 65.25, 50))
