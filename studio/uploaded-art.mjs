@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import crypto from 'node:crypto';import fs from 'node:fs';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 const run=promisify(execFile);
 // User-supplied illustrations: decoded from data URLs, checked by file signature, saved with provenance.
@@ -16,7 +17,7 @@ export function decodeArtUpload(upload,label='Artwork'){
 // Expected illustration count: one per face for double-faced layouts, otherwise one.
 export const illustratedFaces=metadata=>['transform','modal_dfc'].includes(metadata?.layout)?2:1;
 // Writes originals as uploaded-art-N.source.ext, then prepares print-ready copies (upscaled only when below the art window).
-export async function saveArtUploads(uploads,directory,{python='python3',root}){
+export async function saveArtUploads(uploads,directory,{root,python=pythonExecutable(root)}){
  fs.mkdirSync(directory,{recursive:true});
  const sources=uploads.map((upload,i)=>{const file=path.join(directory,`uploaded-art-${i}.source${upload.ext}`);fs.writeFileSync(file,upload.bytes);return file;});
  let stdout;try{({stdout}=await run(python,[path.join(root,'studio/prepare_upload.py'),...sources],{timeout:120000,maxBuffer:1000000}));}

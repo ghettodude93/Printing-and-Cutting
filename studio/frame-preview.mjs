@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {inside} from './runner.mjs';import {availableParallelism} from 'node:os';
 const run=promisify(execFile);
 const COLOURS={W:'White',U:'Blue',B:'Black',R:'Red',G:'Green'};
@@ -29,7 +30,7 @@ export function frameSamples(deck){
  return samples.map(({key,family,card,legendary:legend})=>({key,family,label:legend?(card.section==='commander'?'Legendary · commander':'Legendary'):familyLabel(family),card_id:card.id,name:card.name,version_id:card.active_version_id}));
 }
 export class DeckFramePreview{
- constructor(store,root,frames,borders,{python='python3',runPreview=run}={}){
+ constructor(store,root,frames,borders,{python=pythonExecutable(root),runPreview=run}={}){
   Object.assign(this,{store,root,frames,borders,python,runPreview});
   this.active={native:0,mse:0};this.waiters={native:[],mse:[]};this.inflight=new Map();this.interests=new Map();this.selections=new Map();this.controllers=new Map();this.msePending=[];this.mseRunning=false;this.mseTimer=null;
   this.limits={native:Math.min(3,availableParallelism()),mse:1};

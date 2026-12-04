@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 // Subscription CLI only. No direct inference endpoints, API keys or provider fallback.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';import {createHash} from 'node:crypto';import {fileURLToPath} from 'node:url';
 import {grokBinary} from './image-providers.mjs';
@@ -42,7 +43,7 @@ export async function generateGrokArt({requestPath,planPath,outputPath,binary=gr
  const source=fs.realpathSync(generatedImage(events)),grokHome=env.GROK_HOME||path.join(os.homedir(),'.grok');
  if(!contained(path.join(grokHome,'sessions'),source)||!['.jpg','.jpeg','.png','.webp'].includes(path.extname(source).toLowerCase())||fs.statSync(source).size>24000000)throw new Error('Grok returned an invalid session image path.');
  const savedSource=path.join(work,'original'+path.extname(source));fs.copyFileSync(source,savedSource);
- const prepared=JSON.parse((await run(env.CARDFORGE_PYTHON||'python3',[fileURLToPath(new URL('./prepare_grok_art.py',import.meta.url)),savedSource,outputPath],{cwd:directory,env:childEnv})).trim());
+ const prepared=JSON.parse((await run(env.CARDFORGE_PYTHON||pythonExecutable(),[fileURLToPath(new URL('./prepare_grok_art.py',import.meta.url)),savedSource,outputPath],{cwd:directory,env:childEnv})).trim());
  const receipt={provider:'grok-cli',authentication:'subscription CLI login; API-key auth disabled',fingerprint,output_path:outputPath,source_path:savedSource,cli_source_path:source,prompt_path:promptFile,events_path:log,reference_paths:referenceFiles,...prepared};fs.writeFileSync(receiptPath,JSON.stringify(receipt,null,2));return receipt;
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

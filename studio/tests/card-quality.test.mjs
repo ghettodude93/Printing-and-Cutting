@@ -1,8 +1,9 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {execFileSync} from 'node:child_process';import {Store} from '../store.mjs';import {CardQuality} from '../card-quality.mjs';
 test('quality refresh reuses art, preserves inactive-set selections and official scans, and retains history',async t=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'quality-refresh-')),store=new Store(directory),quality=new CardQuality(store,path.resolve('.'),{autoStart:false});t.after(async()=>{await quality.close();store.close();fs.rmSync(directory,{recursive:true,force:true});});
  const deck=store.createDeck({name:'Quality'},[{name:'Sol Ring',quantity:1},{name:'Forest',quantity:1}]),card=deck.cards[0],art=path.join(directory,'art.png'),manifest=path.join(directory,'manifest.json'),old=path.join(directory,'old.png');
- execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(1500,2100),"orange").save(sys.argv[1])',art]);fs.copyFileSync(art,old);
+ execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(1500,2100),"orange").save(sys.argv[1])',art]);fs.copyFileSync(art,old);
  const data={id:'sol-ring',name:'Sol Ring',display_name:'Old title',type_line:'Artifact',mana_cost:'{1}',oracle_text:'{T}: Add {C}{C}.',flavor_text:'Keep this flavour.',colors:[],art:'art.png'};fs.writeFileSync(manifest,JSON.stringify({cards:[data]}));const first=store.addVersion(card.id,{image_path:old,manifest_path:manifest,summary:data,style_text:'Saved style',scene:{shot_distance:'wide'}});const official=store.addVersion(deck.cards[1].id,{image_path:old,source_type:'official',summary:{name:'Forest'}}),before=fs.readFileSync(old),firstSet=deck.active_art_set_id;
  const secondSet=store.artSets.create(deck.id,{name:'Second art',mode:'copy'});const result=quality.enqueue();assert.equal(result.queued,2);
  for(let i=0;i<300&&quality.list().some(j=>['queued','running'].includes(j.status));i++)await new Promise(r=>setTimeout(r,50));

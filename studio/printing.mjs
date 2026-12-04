@@ -32,7 +32,9 @@ export function printEntries(store,deck,settings={}){
   if(settings.version_id!==undefined&&(!single||typeof settings.version_id!=='string'))throw new Error('Choose one card before selecting a version to print.');
   const copies=settings.copies==null?null:Number(settings.copies);
   if(copies!==null&&(!single||!Number.isInteger(copies)||copies<1||copies>999))throw new Error('Choose 1–999 copies of a single card.');
-  const cards=deck.cards.filter(c=>selection?selection.includes(c.id):(settings.include_sideboard||c.section!=='sideboard')&&(settings.include_tokens!==false||c.section!=='tokens'));
+  const cards=selection&&settings.cut_artwork_production===true
+    ?selection.map(id=>deck.cards.find(card=>card.id===id))
+    :deck.cards.filter(c=>selection?selection.includes(c.id):(settings.include_sideboard||c.section!=='sideboard')&&(settings.include_tokens!==false||c.section!=='tokens'));
   const missing=[],entries=[];
   for(const card of cards){
     const versionId=settings.version_id||card.active_version_id;

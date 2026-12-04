@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import zipfile
 
-request = json.loads(Path(sys.argv[1]).read_text())
+request = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
 with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED, compresslevel=4) as archive:
     archive.writestr('decklist.txt', request['decklist'])
     archive.writestr('deck.json', json.dumps(request['deck'], indent=2, ensure_ascii=False))

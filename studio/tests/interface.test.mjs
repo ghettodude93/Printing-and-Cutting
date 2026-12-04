@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {compareScenes} from '../public/scenes.js';
 import {analyzeDeck,cardData,manaValue,cardRoles} from '../public/analysis.js';
+import {cutOptions} from '../public/print-cut.js';
 
 function interfaceHarness(){
   const elements=new Map();
   const element=selector=>{if(!elements.has(selector))elements.set(selector,{innerHTML:'',showModal(){},close(){},addEventListener(){}});return elements.get(selector);};
-  const context=vm.createContext({document:{querySelector:element,addEventListener(){}},window:{addEventListener(){}},location:{hash:'#library'},setTimeout:()=>0,clearTimeout(){},console,URL,Set,Map,Date,analyzeDeck,cardData,manaValue,cardRoles,compareScenes});
-  const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\n/gm,'');
+  const context=vm.createContext({document:{querySelector:element,addEventListener(){}},window:{addEventListener(){}},location:{hash:'#library'},setTimeout:()=>0,clearTimeout(){},console,URL,Set,Map,Date,analyzeDeck,cardData,manaValue,cardRoles,compareScenes,cutOptions,initializeCutForm(){}});
+  const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\r?\n/gm,'');
   vm.runInContext(source+'\nglobalThis.ui={state,renderShell,renderLibrary,renderDeck,renderQueue,renderDrawer,newDeck,deckStyle,appearanceControls,visibleCards,stackedCards,renderFrames,generationDialog,frameDeckSourceForm,downloadPrint,restorePrintHistory,showPrintDownload,setFramePreviewImage};',context);
   const ui=context.ui;ui.state.bootstrap={codex:{signed_in:true},paused:false};
   return {ui,context,html:selector=>element(selector).innerHTML};

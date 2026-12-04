@@ -1,9 +1,11 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {execFileSync} from 'node:child_process';import {DatabaseSync} from 'node:sqlite';
 import {generateGrokArt,generatedImage} from '../grok-art.mjs';import {Store} from '../store.mjs';import {JobQueue} from '../runner.mjs';
-const root=path.resolve(new URL('../..',import.meta.url).pathname);
+const root=path.resolve(fileURLToPath(new URL('../..',import.meta.url)));
 function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'card-studio-grok-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));const home=path.join(dir,'grok'),job=path.join(dir,'job');fs.mkdirSync(path.join(home,'sessions','fixture'),{recursive:true});fs.mkdirSync(job);
- const source=path.join(home,'sessions','fixture','image.png');execFileSync('python3',['-c',"from PIL import Image; import sys; Image.new('RGB',(256,384),'#78946b').save(sys.argv[1])",source]);
+ const source=path.join(home,'sessions','fixture','image.png');execFileSync(testPython(),['-c',"from PIL import Image; import sys; Image.new('RGB',(256,384),'#78946b').save(sys.argv[1])",source]);
  const binary=path.join(dir,'fake-grok');fs.writeFileSync(binary,`#!/usr/bin/env node\nimport fs from 'node:fs';if(process.env.XAI_API_KEY||process.env.GROK_DISABLE_API_KEY_AUTH!=='true')throw Error('API authentication leaked');const tools=process.argv[process.argv.indexOf('--tools')+1],kind=tools==='image_edit'?'ImageEdit':'ImageGen';fs.appendFileSync(${JSON.stringify(path.join(dir,'calls'))},'call\\n');console.log(JSON.stringify({type:'tool_call',toolCallId:'test',toolName:tools}));console.log(JSON.stringify({type:'tool_call_update',toolCallId:'test',status:'completed',rawOutput:{type:kind,path:${JSON.stringify(source)}}}));`,{mode:0o755});
  const requestPath=path.join(job,'request.json'),planPath=path.join(job,'art-plan.json'),outputPath=path.join(job,'art.png');fs.writeFileSync(requestPath,JSON.stringify({output_directory:job,project_root:dir,image_generation:{provider:'grok-cli'}}));fs.writeFileSync(planPath,JSON.stringify({prompt:'A painterly woodland scene; no text.'}));
  return {dir,home,job,source,requestPath,planPath,outputPath,binary,env:{...process.env,GROK_HOME:home,XAI_API_KEY:'must-never-reach-grok'},timeoutMs:10000};

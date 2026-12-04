@@ -1,0 +1,579 @@
+// Private Windows USB transports for the Card Studio Portrait 4 protocol engine.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+internal static class PortraitUsb
+{
+    private static Guid UsbPrint = new Guid("28d78fad-5a12-11d1-ae5b-0000f803a8c2");
+    private static Guid UsbDevice = new Guid("a5dcbf10-6530-11d2-901f-00c04fb951ed");
+    private const int Pending = 997, Cancelled = 995, NoMoreItems = 259;
+    private static readonly Regex Identity = new Regex(@"^\\\\\?\\usb#vid_0b4d&pid_113f(?:&mi_[0-9a-f]{2})?#",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InterfaceData { public int Size; public Guid Class; public int Flags; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Overlapped { public IntPtr Internal, InternalHigh; public int Offset, OffsetHigh; public IntPtr Event; }
+
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern IntPtr SetupDiGetClassDevs(ref Guid cls, IntPtr enumerator, IntPtr window, int flags);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    private static extern bool SetupDiEnumDeviceInterfaces(IntPtr list, IntPtr device, ref Guid cls, int index, ref InterfaceData data);
+    [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr list, ref InterfaceData data, IntPtr detail, int size, out int required, IntPtr dev);
+    [DllImport("setupapi.dll", SetLastError=true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr list);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool ReadFile(SafeFileHandle file, IntPtr buffer, int count, IntPtr unused, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool WriteFile(SafeFileHandle file, IntPtr buffer, int count, IntPtr unused, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetOverlappedResult(SafeFileHandle file, IntPtr overlapped, out int bytes, bool wait);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool CancelIoEx(SafeFileHandle file, IntPtr overlapped);
+
+    private static Dictionary<string,string> Devices(Guid interfaceClass)
+    {
+        var found = new Dictionary<string,string>();
+        var list = SetupDiGetClassDevs(ref interfaceClass, IntPtr.Zero, IntPtr.Zero, 0x12);
+        if (list == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            for (int index=0; ; index++)
+            {
+                var data = new InterfaceData {Size=Marshal.SizeOf(typeof(InterfaceData))};
+                if (!SetupDiEnumDeviceInterfaces(list, IntPtr.Zero, ref interfaceClass, index, ref data))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == NoMoreItems) break;
+                    throw new Win32Exception(error);
+                }
+                int required;
+                SetupDiGetDeviceInterfaceDetail(list, ref data, IntPtr.Zero, 0, out required, IntPtr.Zero);
+                if (required < 8 || required > 65536) continue;
+                var detail = Marshal.AllocHGlobal(required);
+                try
+                {
+                    Marshal.WriteInt32(detail, 8); // x64 SP_DEVICE_INTERFACE_DETAIL_DATA_W
+                    if (!SetupDiGetDeviceInterfaceDetail(list, ref data, detail, required, out required, IntPtr.Zero))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    string name = Marshal.PtrToStringUni(IntPtr.Add(detail, 4));
+                    if (name == null || !Identity.IsMatch(name)) continue;
+                    using (var sha = SHA256.Create())
+                    {
+                        string id = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(name.ToLowerInvariant())))
+                            .Replace("-", "").ToLowerInvariant().Substring(0,32);
+                        found[id] = name;
+                    }
+                }
+                finally { Marshal.FreeHGlobal(detail); }
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(list); }
+        return found;
+    }
+
+    private sealed class Session : IDisposable
+    {
+        private readonly SafeFileHandle input, output;
+        private readonly BlockingCollection<byte[]> incoming = new BlockingCollection<byte[]>(128);
+        private readonly ManualResetEvent readPosted = new ManualResetEvent(false);
+        private readonly Thread reader;
+        private volatile bool stopping;
+        private volatile Exception readFailure;
+
+        public Session(string name, bool pipes)
+        {
+            input = Open(pipes ? name+"\\PIPE01" : name, pipes ? 0x80000000u : 0xc0000000u);
+            try { output = pipes ? Open(name+"\\PIPE00",0x40000000u) : input; }
+            catch { input.Dispose(); throw; }
+            reader = new Thread(ReadLoop) {IsBackground=true};
+            reader.Start();
+        }
+
+        private static SafeFileHandle Open(string name, uint access)
+        {
+            var handle = CreateFile(name,access,0,IntPtr.Zero,3,0x40000000u,IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                var error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new IOException(error == 5 || error == 32
+                    ? "Close Silhouette Studio and check exclusive Portrait 4 USB access (Win32 " + error + ")."
+                    : "Unable to open the Portrait 4 USB interface (Win32 " + error + ").");
+            }
+            return handle;
+        }
+
+        // Every pending request owns its buffer and OVERLAPPED until the kernel
+        // confirms completion, including after a cancellation request.
+        private byte[] Transfer(byte[] payload)
+        {
+            bool read = payload == null;
+            var device = read ? input : output;
+            int length = read ? 64 : payload.Length;
+            using (var done = new ManualResetEvent(false))
+            {
+                IntPtr data = Marshal.AllocHGlobal(length);
+                IntPtr operation = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Overlapped)));
+                try
+                {
+                    Marshal.StructureToPtr(new Overlapped {Event=done.SafeWaitHandle.DangerousGetHandle()}, operation, false);
+                    if (!read) Marshal.Copy(payload, 0, data, length);
+                    bool immediate = read ? ReadFile(device,data,length,IntPtr.Zero,operation) : WriteFile(device,data,length,IntPtr.Zero,operation);
+                    int error = immediate ? 0 : Marshal.GetLastWin32Error();
+                    if (read) readPosted.Set();
+                    if (!immediate && error != Pending) throw new Win32Exception(error);
+                    if (!immediate && !done.WaitOne(read ? Timeout.Infinite : 3500))
+                    {
+                        CancelIoEx(device, operation);
+                        if (!done.WaitOne(1500)) Environment.Exit(3);
+                        throw new IOException("USB write timed out. Some commands may have reached the cutter.");
+                    }
+                    int transferred;
+                    if (!GetOverlappedResult(device,operation,out transferred,false)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    if (transferred<=0 || transferred>length || (!read && transferred!=length))
+                        throw new IOException("USB transfer was interrupted or incomplete.");
+                    if (!read) return null;
+                    var bytes = new byte[transferred];
+                    Marshal.Copy(data,bytes,0,transferred);
+                    return bytes;
+                }
+                finally { Marshal.FreeHGlobal(operation); Marshal.FreeHGlobal(data); }
+            }
+        }
+
+        private void ReadLoop()
+        {
+            try
+            {
+                while (!stopping)
+                    if (!incoming.TryAdd(Transfer(null))) throw new IOException("USB response queue overflow.");
+            }
+            catch (Win32Exception error) { if (!stopping || error.NativeErrorCode != Cancelled) readFailure=error; }
+            catch (Exception error) { readFailure=error; }
+            finally { readPosted.Set(); incoming.CompleteAdding(); }
+        }
+
+        public void Write(byte[] bytes)
+        {
+            if (!readPosted.WaitOne(1000) || readFailure != null)
+                throw new IOException("The USB input reader did not start or disconnected.",readFailure);
+            Transfer(bytes);
+        }
+
+        public byte[] Read(int timeout)
+        {
+            byte[] bytes;
+            if (incoming.TryTake(out bytes,timeout)) return bytes;
+            if (readFailure != null) throw new IOException("Portrait 4 USB read failed: "+readFailure.Message,readFailure);
+            return null;
+        }
+
+        public void Dispose()
+        {
+            stopping=true;
+            // A read can enter the kernel after a cancellation from another
+            // thread. Retry cancellation until the reader exits or the OS reaps the helper.
+            for (int i=0; i<20 && reader.IsAlive; i++)
+            {
+                CancelIoEx(input,IntPtr.Zero);
+                reader.Join(100);
+            }
+            if (reader.IsAlive) Environment.Exit(4);
+            if (input != output) output.Dispose();
+            input.Dispose();
+            readPosted.Dispose();
+            incoming.Dispose();
+        }
+    }
+
+    private static void Reply(string line) { Console.WriteLine(line); Console.Out.Flush(); }
+    private static bool AllowedPipeProbe(byte[] bytes)
+    {
+        return (bytes.Length==2 && bytes[0]==27 && bytes[1]==5) ||
+            (bytes.Length==3 && bytes[0]==70 && bytes[1]==71 && bytes[2]==3);
+    }
+    private enum PopOutOrder { Forward, Reverse, TopRowSpeed2 }
+    private sealed class PopOutBench
+    {
+        // The original specimen and the seven fixed wide-sheet prefixes are the only approved contours.
+        private const string SpecimenHash="aeb23851855c6a1f33f136dda301c72ceec659f5993a0d3f39235422eeb31674";
+        private static readonly int[] PacketLengths={122,119,126,128,7};
+        private static readonly int[] WideLengths={501,1002,1503,2003,2503,3003,3503};
+        private static readonly string[] ReverseWideHashes={
+            "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
+            "c75b81738d816a4ef00c5911528b84e926d3b3ac8e389e0ee726350d35280fa8",
+            "01a34329aed54e05722d7d2452e358f7d1b4e6983b8c4d2b1a04358c78cc201a",
+            "5fb2330f1437f4c7d2753d925e8ea8f6a6d29204a19b55285d701bbdb034165c",
+            "c4d719671c7db311f8e7f60fe3005d707659b9301b049869dc8ded7618a0db81",
+            "9c559b47593fafc318dfe124ccd26e43daf0a50dc6d7f01c9e20ac427676f2c0",
+            "fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c"
+        };
+        private const string TopRowSpeed2Hash="99ff4b3318f13a247003955767198f003f2ff09524447e0e150b1507272271a2";
+        private static readonly string[] WideHashes={
+            "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
+            "6e9ab82023b7e2bf3c0c911b6aca73485fe0de40c0616541e59b7078fbdf810d",
+            "8fca2012b36692abe9bba7909fdf89af5f0a18d45e8c1b56de1ce97ea62b3f0e",
+            "d9b5256979238122b40c6fe965f5b86122201f3ca53e1973f00328705a08355e",
+            "d7d732596f490a976502b2afc4dde02c87c85b000ee60d12eddb3bae893d841e",
+            "0b0f8b4979bf13756ddde347923a2d0579a01fbadd8c96cb4ffdd29f59f6a933",
+            "f1ee215b94cc3fe7fc20c9572ee9f5bc6e60c24925b9a8cb0b4a38b7b26adbd1"
+        };
+        private static readonly string[] Steps={
+            "TG0|FN0|TB50,0|TR0,1", "TB99|TB52,2|TB51,400|TB53,10|TB55,1|APS|TB123,4770,3683,118,118", "TB99",
+            "\\0,0|Z4771,3683|FX20,TJ0", "!3|FC0|FE0,0|FF1,0,0|FF1,1,0|FX20,TJ3", "!3|FC18|TF5,1", null,
+            "TB0", "L0", "\\0,0|M0,0|TR0,0|FN0|TB50,0"
+        };
+        private readonly bool cutting,wide;
+        private readonly PopOutOrder order;
+        private readonly StringBuilder response=new StringBuilder();
+        private byte[] contour;
+        private int stage,packet,offset;
+        private bool firmwareRequested,firmware,waiting,ready,sawMotion,postScanReady,toolPending,autoBlade;
+        private string registration;
+
+        public PopOutBench(bool cutting,bool wide=false,PopOutOrder order=PopOutOrder.Forward)
+        {
+            this.cutting=cutting; this.wide=wide; this.order=order;
+        }
+
+        private string Step(int index)
+        {
+            if (wide && index==1) return "TB99|TB52,2|TB51,200|TB53,10|TB55,1|APS|TB123,4888,3918,118,118";
+            if (wide && index==3) return "\\0,0|Z4888,3918|FX20,TJ0";
+            if (order==PopOutOrder.TopRowSpeed2 && (index==4 || index==5)) return "!2"+Steps[index].Substring(2);
+            return Steps[index];
+        }
+
+        private static bool EqualBytes(byte[] actual,byte[] expected,int start=0)
+        {
+            if (expected.Length-start<actual.Length) return false;
+            for (int i=0;i<actual.Length;i++) if (actual[i]!=expected[start+i]) return false;
+            return true;
+        }
+
+        public void Prepare(byte[] bytes)
+        {
+            int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
+            if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502) ||
+                (order==PopOutOrder.TopRowSpeed2 && prefix!=WideLengths.Length-1))
+                throw new IOException("Invalid supervised Pop Out specimen submission.");
+            using (var sha=SHA256.Create())
+            {
+                string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+                string approved=order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
+                    order==PopOutOrder.Reverse ? ReverseWideHashes[prefix] : wide ? WideHashes[prefix] : SpecimenHash;
+                if (digest!=approved)
+                    throw new IOException("The contour does not match the approved Pop Out specimen.");
+            }
+            if (wide) { contour=bytes; return; }
+            int end=0;
+            foreach (int length in PacketLengths)
+            {
+                end+=length;
+                if (bytes[end-1]!=3) throw new IOException("Invalid Pop Out specimen framing.");
+            }
+            int feed=1614, carriage=2429, start=0, moves=0;
+            for (int i=0;i<bytes.Length;i++)
+            {
+                if (bytes[i]!=3) continue;
+                int count=i-start;
+                if (count<3) throw new IOException("Invalid Pop Out record.");
+                if (bytes[start]==77 && ++moves!=1) throw new IOException("Expected exactly one specimen contour.");
+                if (bytes[start]==66 && bytes[start+1]==69)
+                {
+                    int width=bytes[start+2]==49 ? 2 : bytes[start+2]==50 ? 3 : 0;
+                    if (width==0 || count<=3 || (count-3)%width!=0) throw new IOException("Invalid relative draw record.");
+                    for (int j=start+3;j<i;j+=width)
+                    {
+                        if (bytes[j]<32 || bytes[j+1]<32 || (width==3 && bytes[j+2]<32))
+                            throw new IOException("Invalid relative draw digit.");
+                        if (width==2) { feed+=bytes[j]-144; carriage+=bytes[j+1]-144; }
+                        else
+                        {
+                            int packed=(bytes[j]-32)+(bytes[j+1]-32)*224+(bytes[j+2]-32)*224*224;
+                            feed+=packed%3352-1676; carriage+=packed/3352-1676;
+                        }
+                        if (feed<1614 || feed>3374 || carriage<1219 || carriage>2479)
+                            throw new IOException("The draw exceeds the fixed specimen bounds.");
+                    }
+                }
+                start=i+1;
+            }
+            if (moves!=1 || feed!=1614 || carriage!=2429 || start!=bytes.Length)
+                throw new IOException("The specimen contour is incomplete.");
+            contour=bytes;
+        }
+
+        public bool Permit(byte[] bytes)
+        {
+            if (bytes.Length==2 && bytes[0]==27 && bytes[1]==21)
+            {
+                if (!cutting || stage!=3 || !postScanReady || !ready || waiting || toolPending || autoBlade || response.Length!=0) return false;
+                toolPending=true; return true;
+            }
+            if (toolPending) return false;
+            if (AllowedPipeProbe(bytes))
+            {
+                if (bytes.Length==3)
+                {
+                    if (firmwareRequested || (cutting && contour==null)) return false;
+                    firmwareRequested=true; return true;
+                }
+                if (!firmware || waiting || (response.Length!=0 && stage!=3)) return false;
+                ready=false; waiting=true; return true;
+            }
+            if (!firmware || waiting || response.Length!=0 || stage>=Steps.Length) return false;
+            if (stage==6)
+            {
+                if ((packet==0 && !ready) || bytes.Length==0 || bytes.Length>128 || bytes[bytes.Length-1]!=3 ||
+                    (!wide && bytes.Length!=PacketLengths[packet]) || !EqualBytes(bytes,contour,offset)) return false;
+                offset+=bytes.Length;
+                packet++;
+                if (offset==contour.Length) { stage++; ready=false; }
+                return true;
+            }
+            var expected=Framed(Step(stage));
+            if (bytes.Length!=expected.Length || !EqualBytes(bytes,expected)) return false;
+            if ((stage==0 || stage>=7) && !ready) return false;
+            if (stage==3 && (!cutting || registration!="    0" || !ready || !postScanReady || !autoBlade)) return false;
+            if (stage==7 && !sawMotion) return false;
+            if (stage==5 || stage>=7) ready=false;
+            stage++; return true;
+        }
+
+        public void Observe(byte[] bytes)
+        {
+            foreach (byte value in bytes)
+            {
+                if (value!=3)
+                {
+                    if (value<32 || value>126 || response.Length>=64) throw new IOException("Invalid supervised Pop Out response framing.");
+                    response.Append((char)value); continue;
+                }
+                string record=response.ToString(); response.Clear();
+                if (toolPending)
+                {
+                    if (record!=" 2, 0") throw new IOException("The cutter did not report an AutoBlade in the first carriage.");
+                    toolPending=false; autoBlade=true; continue;
+                }
+                if (!firmware && firmwareRequested && record.TrimEnd(' ')=="Portrait 4 V1.05") { firmware=true; continue; }
+                if (record=="0" || record=="1" || record=="2")
+                {
+                    if (!waiting && stage==0 && firmwareRequested) continue;
+                    if (!waiting) throw new IOException("Unsolicited Pop Out motion status.");
+                    waiting=false; ready=record=="0";
+                    if (stage==3 && registration=="    0" && ready) postScanReady=true;
+                    if (record=="2" && stage>0) throw new IOException("The supervised sheet was unloaded unexpectedly.");
+                    if (stage==7 && record=="1") sawMotion=true;
+                    continue;
+                }
+                if (stage==3 && registration==null && (record=="    0" || record=="    1")) { registration=record; continue; }
+                throw new IOException("Unrecognized supervised Pop Out cutter response.");
+            }
+        }
+
+        private static byte[] Framed(string value) { return Encoding.ASCII.GetBytes(value.Replace('|',(char)3)+(char)3); }
+
+        private static void Check(bool value)
+        {
+            if (!value) throw new IOException("Supervised Pop Out gate self-test failed.");
+        }
+
+        public static void SelfTest(byte[] drawing,bool wide=false,PopOutOrder order=PopOutOrder.Forward)
+        {
+            var gate=new PopOutBench(true,wide,order);
+            var query=new byte[]{27,5};
+            Check(!gate.Permit(Framed("FG")));
+            var invalid=(byte[])drawing.Clone(); invalid[30]^=1;
+            bool rejected=false;
+            try { gate.Prepare(invalid); } catch(IOException) { rejected=true; }
+            Check(rejected);
+            if (wide && drawing.Length==WideLengths[WideLengths.Length-1])
+            {
+                foreach (PopOutOrder other in Enum.GetValues(typeof(PopOutOrder)))
+                {
+                    if (other==order) continue;
+                    rejected=false;
+                    try { new PopOutBench(true,true,other).Prepare(drawing); } catch(IOException) { rejected=true; }
+                    Check(rejected);
+                }
+            }
+            gate.Prepare(drawing);
+            Check(gate.Permit(Framed("FG")));
+            gate.Observe(Framed("2|Portrait 4 V1.05    "));
+            Check(gate.Permit(query)); gate.Observe(Framed("0"));
+            if (wide)
+            {
+                Check(gate.Permit(Framed(Steps[0])));
+                Check(!gate.Permit(Framed(Steps[1])));
+                for (int i=1;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
+            }
+            else for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
+            Check(!gate.Permit(Framed(gate.Step(3))));
+            Check(gate.Permit(query)); gate.Observe(Framed("1"));
+            gate.Observe(Encoding.ASCII.GetBytes("  "));
+            Check(gate.Permit(query)); gate.Observe(Framed("  0|0"));
+            Check(!gate.Permit(Framed(gate.Step(3))));
+            Check(gate.Permit(new byte[]{27,21})); gate.Observe(Framed(" 2, 0"));
+            if (wide) Check(!gate.Permit(Framed(Steps[3])));
+            for (int i=3;i<6;i++)
+            {
+                if (i==4 || i==5)
+                {
+                    string wrong=order==PopOutOrder.TopRowSpeed2 ? Steps[i] : "!2"+Steps[i].Substring(2);
+                    Check(!gate.Permit(Framed(wrong)));
+                }
+                Check(gate.Permit(Framed(gate.Step(i))));
+            }
+            Check(gate.Permit(query)); gate.Observe(Framed("0"));
+            int start=0;
+            while(start<drawing.Length)
+            {
+                int length=wide ? Math.Min(128,drawing.Length-start) : PacketLengths[gate.packet];
+                while(wide && drawing[start+length-1]!=3) length--;
+                var block=new byte[length]; Array.Copy(drawing,start,block,0,length); start+=length;
+                var malformed=(byte[])block.Clone(); malformed[length-1]=0;
+                Check(!gate.Permit(malformed)); Check(gate.Permit(block));
+            }
+            Check(gate.Permit(query)); gate.Observe(Framed("0"));
+            Check(!gate.Permit(Framed(Steps[7])));
+            Check(gate.Permit(query)); gate.Observe(Framed("1"));
+            for (int i=7;i<10;i++)
+            {
+                Check(gate.Permit(query)); gate.Observe(Framed("0"));
+                Check(gate.Permit(Framed(Steps[i])));
+            }
+            Check(!gate.Permit(Framed(Steps[0])));
+
+            gate=new PopOutBench(false,wide,order);
+            Check(gate.Permit(Framed("FG"))); gate.Observe(Framed("Portrait 4 V1.05"));
+            Check(gate.Permit(query)); gate.Observe(Framed("0"));
+            for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
+            Check(gate.Permit(query)); gate.Observe(Framed("    0|0"));
+            Check(!gate.Permit(Framed(gate.Step(3))));
+        }
+    }
+    private static bool Allowed(byte[] bytes)
+    {
+        if (bytes.Length==2 && bytes[0]==27 && (bytes[1]==4 || bytes[1]==5 || bytes[1]==21)) return true;
+        if (bytes.Length==0 || bytes.Length>1024 || bytes[bytes.Length-1]!=3) return false;
+        foreach (var value in bytes) if (value!=3 && (value<32 || value>126)) return false;
+        var commands = Encoding.ASCII.GetString(bytes,0,bytes.Length-1).Split((char)3);
+        if (commands.Length==1 && Regex.IsMatch(commands[0],@"\ATF(?:[1-9]|10),1\z")) return true;
+        foreach (string command in commands)
+        {
+            if (Regex.IsMatch(command,@"\A(?:FG|TG11|FN0|TB50,0|\\0,0|Z6096,4318|FX(?:[1-9]|1[0-9]|20),1|TJ[03]|!(?:[1-9]|10),1|FC(?:0|18),1,1|FE0,1|FF1,[01],1|TB99|TB52,2|TB51,(?:200|400)|TB53,10|TB55,1|TB123,(?:(?:4952,3682|5304,3564),118,-482|(?:5188,3918|5540,3800),0,-600))\z"))
+                continue;
+            if (!Regex.IsMatch(command,@"\A[MD][0-9]{1,4},[0-9]{1,4}\z")) return false;
+            var point = command.Substring(1).Split(',');
+            if (Int32.Parse(point[0],CultureInfo.InvariantCulture)>5540 ||
+                Int32.Parse(point[1],CultureInfo.InvariantCulture)>3918) return false;
+        }
+        return true;
+    }
+
+    private static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide" ||
+                args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
+            {
+                var orderTest=args[0]=="self-test-popout-wide-top-row-speed2" ? PopOutOrder.TopRowSpeed2 :
+                    args[0]=="self-test-popout-wide-reverse" ? PopOutOrder.Reverse : PopOutOrder.Forward;
+                bool wideTest=args[0]!="self-test-popout";
+                var input=Console.ReadLine();
+                if (input==null || input.Length>(wideTest ? 4700 : 700)) throw new IOException("Supply the fixed Pop Out state-test specimen.");
+                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest,orderTest);
+                Reply("OK"); return 0;
+            }
+            if (args.Length==1 && args[0]=="self-test")
+            {
+                if (!Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113f#example") ||
+                    Identity.IsMatch(@"\\?\usb#vid_0b4d&pid_113fa#example") ||
+                    !Allowed(Encoding.ASCII.GetBytes("FG\x03")) || Allowed(Encoding.ASCII.GetBytes("FY1\x03")) ||
+                    !Allowed(new byte[]{27,21}) || !Allowed(Encoding.ASCII.GetBytes("TF5,1\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("TF11,1\x03")) || Allowed(Encoding.ASCII.GetBytes("TF5,2\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("TF5,1\x03M1,1\x03")) ||
+                    !Allowed(Encoding.ASCII.GetBytes("TB123,4952,3682,118,-482\x03")) ||
+                    !Allowed(Encoding.ASCII.GetBytes("TB123,5188,3918,0,-600\x03")) ||
+                    !AllowedPipeProbe(new byte[]{27,5}) || !AllowedPipeProbe(Encoding.ASCII.GetBytes("FG\x03")) ||
+                    AllowedPipeProbe(Encoding.ASCII.GetBytes("TG0\x03")) || AllowedPipeProbe(new byte[]{27,4}) ||
+                    AllowedPipeProbe(Encoding.ASCII.GetBytes("FG\x03M0,0\x03")) ||
+                    Allowed(Encoding.ASCII.GetBytes("D5541,3918\x03")) || Allowed(Encoding.ASCII.GetBytes("FX21,1\x03")))
+                    throw new IOException("USB helper fixture failed.");
+                Reply("OK"); return 0;
+            }
+            bool reverse = args.Length==2 && (args[0]=="bench-popout-wide-reverse-scan" || args[0]=="bench-popout-wide-reverse-cut");
+            bool speed2 = args.Length==2 && (args[0]=="bench-popout-wide-top-row-speed2-scan" || args[0]=="bench-popout-wide-top-row-speed2-cut");
+            var order= speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
+            bool wide = order!=PopOutOrder.Forward || (args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut"));
+            bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
+            if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])
+                throw new IOException("A supervised local Card Studio session is required.");
+            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide,order) : null;
+            bool pipes = bench || (args.Length==1 && args[0]=="list-popout") || (args.Length==2 && args[0]=="probe-popout");
+            var devices = Devices(pipes ? UsbDevice : UsbPrint);
+            if (args.Length==1 && (args[0]=="list" || pipes))
+            {
+                var ids = new List<string>(devices.Keys);
+                ids.Sort(StringComparer.Ordinal);
+                Reply("OK " + String.Join(" ",ids)); return 0;
+            }
+            string name;
+            if (args.Length!=2 || (args[0]!="session" && !pipes) || !devices.TryGetValue(args[1],out name))
+                throw new IOException("The selected Portrait 4 USB interface is disconnected.");
+            using (var link = new Session(name,pipes))
+            {
+                Reply("OK");
+                string line;
+                while ((line=Console.ReadLine())!=null)
+                {
+                    if (line=="Q") return 0;
+                    if (line.Length>(wide && line.StartsWith("P ",StringComparison.Ordinal) ? 4700 : 1400))
+                        throw new IOException("USB helper request too large.");
+                    if (gate!=null && line.StartsWith("P ",StringComparison.Ordinal))
+                    {
+                        gate.Prepare(Convert.FromBase64String(line.Substring(2)));
+                        Reply("OK"); continue;
+                    }
+                    if (line.StartsWith("W ",StringComparison.Ordinal))
+                    {
+                        byte[] bytes=Convert.FromBase64String(line.Substring(2));
+                        if (!(gate!=null ? gate.Permit(bytes) : pipes ? AllowedPipeProbe(bytes) : Allowed(bytes)))
+                            throw new IOException("Unexpected or out-of-sequence Portrait 4 command.");
+                        link.Write(bytes);
+                        Reply("OK"); continue;
+                    }
+                    int ms;
+                    if (!line.StartsWith("R ",StringComparison.Ordinal) || !Int32.TryParse(line.Substring(2),
+                        NumberStyles.None,CultureInfo.InvariantCulture,out ms) || ms<1 || ms>1000)
+                        throw new IOException("Unexpected USB helper request.");
+                    var packet=link.Read(ms);
+                    if (gate!=null && packet!=null) gate.Observe(packet);
+                    Reply(packet==null ? "WAIT" : "DATA "+Convert.ToBase64String(packet));
+                }
+            }
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Reply("ERR "+Convert.ToBase64String(Encoding.UTF8.GetBytes(error.Message)));
+            return 1;
+        }
+    }
+}

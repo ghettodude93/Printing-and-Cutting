@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 const run=promisify(execFile);
 export const DEFAULT_BORDER={style:'black',width_mm:1.2};
@@ -22,7 +23,7 @@ export function resolveBorder(sourceType,cardRaw,deckRaw){
  const chosen=card.style?card:deck;return {style:chosen.style,width_mm:chosen.width_mm};
 }
 export class BorderFinish{
- constructor(store,root,{python='python3'}={}){Object.assign(this,{store,root,python});this.active=0;this.waiters=[];this.inflight=new Map();this.code=createHash('sha256').update(fs.readFileSync(path.join(root,'cardforge/borders.py'))).digest('hex');}
+ constructor(store,root,{python=pythonExecutable(root)}={}){Object.assign(this,{store,root,python});this.active=0;this.waiters=[];this.inflight=new Map();this.code=createHash('sha256').update(fs.readFileSync(path.join(root,'cardforge/borders.py'))).digest('hex');}
  settings(version){const card=this.store.get('SELECT * FROM cards WHERE id=?',version.card_id),deck=card&&this.store.get('SELECT * FROM decks WHERE id=?',card.deck_id);return resolveBorder(version.source_type,card?.border_settings,deck?.border_settings);}
  async image(version,{back=false,frame=false,settings:requestedSettings=null,thumbnail=false}={}){
   const face=back?JSON.parse(version.faces_json||'[]').find(f=>f.label==='back'):null,source=back?face?.[frame?'frame_path':'image_path']:version[frame?'frame_path':'image_path'];if(!source)return source;

@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import {tokenSpec} from './variants.mjs';
 import {printingSpec} from './decklist.mjs';
 import fs from 'node:fs';
@@ -24,7 +25,7 @@ export function imageKind(face,quality='max'){
 const isSwap=card=>{try{return JSON.parse(card.printing_json||'{}').swap===true&&!!card.active_version_id;}catch{return false;}};
 const write=(filename,data)=>{const temp=filename+'.'+id()+'.tmp';fs.writeFileSync(temp,data);fs.renameSync(temp,filename);};
 export class OfficialPrintings{
- constructor(store,{fetcher=fetch,notify=()=>{},python='python3',gap=550}={}){
+ constructor(store,{fetcher=fetch,notify=()=>{},python=pythonExecutable(),gap=550}={}){
   Object.assign(this,{store,fetcher,notify,python,gap});this.chain=Promise.resolve();this.last=0;this.cooldown=0;this.inflight=new Map();this.locks=new Set();
   store.db.exec('CREATE TABLE IF NOT EXISTS official_printings(id TEXT PRIMARY KEY,data TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS official_catalog_pages(cache_key TEXT PRIMARY KEY,data TEXT NOT NULL,updated_at TEXT NOT NULL)');
  }

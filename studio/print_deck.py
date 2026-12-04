@@ -19,12 +19,13 @@ from reportlab import rl_config
 from reportlab.pdfbase.pdfdoc import PDFImageXObject
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
+from studio.print_artwork import BLACK_TARGET_MM, METHODS, TARGET_MM, artwork_regions, box, prepare_artwork
 
 rl_config.useA85 = 0
 # Prepared files contain a small header followed by a PDF-ready lossless stream.
-HEADER = struct.Struct('!8sIIB')
-MAGIC = b'CFPRINT1'
-CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+HEADER = struct.Struct('!8sIIBBBBB')
+MAGIC = b'CFPRINT2'
+CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name('print_artwork.py').read_bytes()).hexdigest()
 
 
 def archive_pages(filename):
@@ -84,23 +85,32 @@ def parallel_map(function, tasks, workers):
 
 def resource_info(filename):
     with open(filename, 'rb') as stream:
-        magic, width, height, native = HEADER.unpack(stream.read(HEADER.size))
+        magic, width, height, native, method, r, g, b = HEADER.unpack(stream.read(HEADER.size))
     if magic != MAGIC:
         raise ValueError('Invalid prepared print image')
-    return dict(path=str(filename), width=width, height=height, native=bool(native))
+    return dict(path=str(filename), width=width, height=height, native=bool(native),
+                method=METHODS[method], color=(r, g, b) if METHODS[method] == 'black' else None)
 
 
 def prepare_image(task):
     source, p, cache = task
     stat = Path(source).stat()
     settings = {key: p[key] for key in ('quality', 'card_width', 'card_height', 'bleed')}
+    if p.get('mode') == 'cut':
+        settings['fit'] = 'print-cut-pad-v1'
+    compensation = p.get('compensation')
+    extended = compensation and compensation['method'] != 'off'
+    corrected = compensation and (extended or compensation['enlarge'])
+    if corrected:
+        settings.update(compensation=compensation, radius=p['radius'])
     key = hashlib.sha256(json.dumps([CACHE_VERSION, str(Path(source).resolve()), stat.st_size,
                                     stat.st_mtime_ns, settings], sort_keys=True).encode()).hexdigest()
     filename = Path(cache) / (key + '.flate')
     if filename.exists():
         return source, resource_info(filename), True
     with Image.open(source) as raw:
-        native = p['quality'] == 'full' and not p['bleed'] and raw.mode == 'RGB' and is_srgb(raw)
+        method, color = None, None
+        native = not corrected and p['quality'] == 'full' and not p['bleed'] and raw.mode == 'RGB' and is_srgb(raw)
         if native:
             image = raw.copy()
         else:
@@ -115,9 +125,12 @@ def prepare_image(task):
             target = min(2400, native_ppi) if p['quality'] == 'full' else {'compact': 300, '600': 600, '1200': 1200}[p['quality']]
             width = round(p['card_width'] / 25.4 * target)
             height = round(p['card_height'] / 25.4 * target)
-            image = ImageOps.pad(image, (width, height), method=Image.Resampling.LANCZOS, color='white')
-            bx = by = round(p['bleed'] / 25.4 * target)
-            if bx or by:
+            bx = by = round((TARGET_MM if extended else p['bleed']) / 25.4 * target)
+            if corrected:
+                image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target)
+            else:
+                image = ImageOps.pad(image, (width, height), method=Image.Resampling.LANCZOS, color='white')
+            if not corrected and (bx or by):
                 extended = Image.new('RGB', (width + 2 * bx, height + 2 * by))
                 extended.paste(image, (bx, by))
                 if bx:
@@ -131,7 +144,7 @@ def prepare_image(task):
         compressed = zlib.compress(image.tobytes(), 3)
         with tempfile.NamedTemporaryFile(dir=cache, suffix='.tmp', delete=False) as out:
             temporary = Path(out.name)
-            out.write(HEADER.pack(MAGIC, image.width, image.height, native))
+            out.write(HEADER.pack(MAGIC, image.width, image.height, native, METHODS.index(method), *(color or (0, 0, 0))))
             out.write(compressed)
         try:
             os.replace(temporary, filename)
@@ -218,41 +231,195 @@ def draw_calibration(pdf, p):
     pdf.showPage()
 
 
+def draw_cut_sheet(pdf, page, p, prepared):
+    use_extension = p.get('compensation', {}).get('method', 'off') != 'off'
+    regions = artwork_layout(page, p, prepared)[0] if use_extension else None
+    for index, (card, entry) in enumerate(page):
+        source = entry['image_path']
+        if not source:
+            continue
+        trim, resource = card['trim'], prepared[source]
+        b = card['bleed']
+        pdf.saveState()
+        if use_extension:
+            clip = pdf.beginPath()
+            for left, top, right, bottom in regions[index]:
+                clip.rect(left * mm, (p['height'] - bottom) * mm, (right-left) * mm, (bottom-top) * mm)
+            pdf.clipPath(clip, stroke=0, fill=0)
+            if resource['color'] is not None:
+                pdf.setFillColorRGB(*(value / 255 for value in resource['color']))
+                pdf.rect((trim['x']-BLACK_TARGET_MM) * mm, (p['height']-trim['y']-trim['h']-BLACK_TARGET_MM) * mm,
+                         (trim['w']+2*BLACK_TARGET_MM) * mm, (trim['h']+2*BLACK_TARGET_MM) * mm, stroke=0, fill=1)
+                b = trim
+            else:
+                b = dict(x=trim['x']-TARGET_MM, y=trim['y']-TARGET_MM,
+                         w=trim['w']+2*TARGET_MM, h=trim['h']+2*TARGET_MM)
+        angle = card['rotation']
+        rotated = angle in (90, 270)
+        w, h = (b['h'], b['w']) if rotated else (b['w'], b['h'])
+        pdf.translate((b['x'] + b['w'] / 2) * mm, (p['height'] - b['y'] - b['h'] / 2) * mm)
+        pdf.rotate(-angle)
+        draw_resource(pdf, resource, -w * mm / 2, -h * mm / 2, w * mm, h * mm)
+        pdf.restoreState()
+    pdf.setFillColorRGB(0, 0, 0)
+    for mark in page.marks:
+        pdf.rect(mark['x'] * mm, (p['height'] - mark['y'] - mark['h']) * mm,
+                 mark['w'] * mm, mark['h'] * mm, stroke=0, fill=1)
+    if p.get('sheet_label'):
+        # The batch identifier stays on waste below the cutting and registration area.
+        pdf.setFont('Helvetica', 8)
+        pdf.drawString(35 * mm, (p['height'] - 271) * mm,
+                       f"Sheet {page.number} of {len(p['sheets'])} | {p['sheet_label']}")
+    pdf.showPage()
+
+
+def artwork_layout(page, p, prepared):
+    colors = [prepared.get(entry['image_path'], {}).get('color') for _, entry in page]
+    return artwork_regions([box(card['trim']) for card, _ in page], colors, box(p['printable']),
+                           list(map(box, p['exclusions'])) if page.side == 'first' else [])
+
+
+def artwork_report(page, p, prepared):
+    methods = [prepared[entry['image_path']]['method'] for _, entry in page]
+    if p['compensation']['method'] == 'off':
+        return {'warnings': ['Using the original 0.5 mm bleed. Outward cutting errors may leave white edges.']}
+    _, conflicts, limited = artwork_layout(page, p, prepared)
+    count = methods.count('black')
+    warnings = [f'{count} of {len(methods)} cards use up to {BLACK_TARGET_MM:g} mm of matching dark border fill.'
+                if count else f'Up to {TARGET_MM:g} mm of artwork extension.']
+    if 0 < count < len(methods):
+        warnings.append(f'Other cards use up to {TARGET_MM:g} mm of edge extension.')
+    if conflicts:
+        pairs = ', '.join(f'{a}/{b} ({coverage:g} mm each)' for (a, b), coverage in sorted(conflicts.items()))
+        warnings.append('Competing artwork splits the available gaps between slots: ' + pairs + '.')
+        warnings.append('White slivers or neighboring color can still show if the cut exceeds its share of the gap.')
+    if limited:
+        warnings.append('Print limits, registration clearances or neighboring trims clip extension at slots ' +
+                        ', '.join(map(str, sorted(limited))) + '.')
+    return {'methods': methods, 'black_extension_mm': BLACK_TARGET_MM if count else None, 'warnings': warnings}
+
+
+class CutPage(list):
+    def __init__(self, layout, entries):
+        super().__init__()
+        self.marks = layout['marks']
+        self.proof = layout.get('proof')
+        self.side = layout['side']
+        self.number = layout['number']
+        for card in layout['cards']:
+            entry = entries[card['entry']]
+            path = entry.get('back_path') if card['face'] == 'back' and layout['source_back'] else entry.get('image_path')
+            self.append((card, {'image_path': path if card['available'] else None}))
+
+
+def page_sources(page, reverse, p):
+    if p.get('mode') == 'cut':
+        return (entry['image_path'] for _, entry in page)
+    return (entry.get('back_path') if reverse else entry['image_path'] for entry in page)
+
+
+def draw_page(pdf, page, reverse, p, prepared):
+    if page is None:
+        draw_calibration(pdf, p)
+    elif p.get('mode') == 'cut' and page.proof:
+        draw_cut_proof(pdf, page, p)
+    elif p.get('diagnostic'):
+        draw_diagnostic_sheet(pdf, page, p)
+    elif p.get('mode') == 'cut':
+        draw_cut_sheet(pdf, page, p, prepared)
+    else:
+        draw_sheet(pdf, page, reverse, p, prepared)
+
+
+def draw_cut_proof(pdf, page, p):
+    x = p['printable']['x'] + 4
+    y = p['height'] - p['printable']['y'] - 8
+    pdf.setFont('Helvetica', 10)
+    pdf.setLineWidth(.5)
+    if page.side == 'scale':
+        r = page.proof['box']
+        pdf.drawString(x * mm, y * mm, 'Printer scale proof | Actual size / 100%')
+        pdf.drawString(x * mm, (y - 6) * mm, 'Measure the 100 x 100 mm box in both directions.')
+        pdf.rect(r['x'] * mm, (p['height'] - r['y'] - r['h']) * mm, r['w'] * mm, r['h'] * mm)
+    else:
+        side = 'First side' if page.side == 'alignment-first' else 'Reverse side'
+        pdf.drawString(x * mm, y * mm, f'Duplex alignment proof | {side} | {p["duplex_edge"]}-edge flip')
+        pdf.drawString(x * mm, (y - 6) * mm, 'Compare both sides through light and measure the target displacement.')
+        for r in page.proof['crosses']:
+            left, right = r['x'] * mm, (r['x'] + r['w']) * mm
+            top, bottom = (p['height'] - r['y']) * mm, (p['height'] - r['y'] - r['h']) * mm
+            mid_x, mid_y = (left + right) / 2, (top + bottom) / 2
+            pdf.line(left, mid_y, right, mid_y)
+            pdf.line(mid_x, bottom, mid_x, top)
+    pdf.showPage()
+
+
+def draw_diagnostic_sheet(pdf, page, p):
+    height = p['height']
+    for mark in page.marks:
+        pdf.rect(mark['x'] * mm, (height - mark['y'] - mark['h']) * mm,
+                 mark['w'] * mm, mark['h'] * mm, stroke=0, fill=1)
+    pdf.setLineWidth(.35)
+    pdf.setFont('Helvetica', 8)
+    if p['diagnostic'] != 'registration':
+        for i, (card, _) in enumerate(page, 1):
+            r = card['trim']
+            x, y = r['x'] * mm, (height - r['y'] - r['h']) * mm
+            w, h = r['w'] * mm, r['h'] * mm
+            pdf.roundRect(x, y, w, h, p['radius'] * mm, fill=0)
+            cx, cy = x + w / 2, y + h / 2
+            pdf.line(cx - 4 * mm, cy, cx + 4 * mm, cy)
+            pdf.line(cx, cy - 4 * mm, cx, cy + 4 * mm)
+            pdf.drawString(x + 4 * mm, cy + 6 * mm, str(i))
+    # Keep the leading scan strip free of all ink except the two registration marks.
+    if p['diagnostic'] != 'popout-wide-sheet':
+        pdf.drawCentredString(p['width'] * mm / 2, (height - p['printable']['y'] - 5) * mm,
+                             'Card Studio calibration | 100% size')
+    pdf.showPage()
+
+
 def render_page(task):
     number, page, reverse, p, prepared, title, filename = task
     pdf = new_pdf(filename, p, title)
-    if page is None:
-        draw_calibration(pdf, p)
-    else:
-        draw_sheet(pdf, page, reverse, p, prepared)
+    draw_page(pdf, page, reverse, p, prepared)
     pdf.save()
     return filename
 
 
 def export_pdf(request, destination):
     started = time.monotonic()
-    p = request['plan']
+    p = {**request['plan'], 'sheet_label': request.get('sheet_label')}
     split = p.get('packaging') == 'per_page'
-    copies = [entry for entry in request['entries'] for _ in range(entry['quantity'])]
-    if p.get('face_mode') == 'separate':
-        # Each copy's two faces occupy consecutive, ordinary card-sized cells.
-        copies = [face for entry in copies for face in
-                  ([entry, {**entry, 'image_path': entry['back_path'], 'back_path': None}]
-                   if entry.get('back_path') else [entry])]
-    sheets = []
-    for start in range(0, len(copies), p['per_page']):
-        page = copies[start:start + p['per_page']]
-        sheets.append((page, False))
-        if p.get('face_mode') == 'duplex':
-            sheets.append((page, True))
     selected = p.get('selected_pages')
-    pages = [(number, page, reverse) for number, (page, reverse) in enumerate(sheets, 1)
-             if selected is None or number in selected]
-    if p['calibration'] and (selected is None or len(sheets) + 1 in selected):
-        pages.append((len(sheets) + 1, None, False))
-    sources = list(dict.fromkeys((entry.get('back_path') if reverse else entry['image_path'])
-                   for _, page, reverse in pages if page is not None for entry in page
-                   if (entry.get('back_path') if reverse else entry['image_path'])))
+    selected_set = None if selected is None else set(selected)
+    if p.get('mode') == 'cut':
+        if p.get('schema') != 1:
+            raise ValueError('Unsupported Print & Cut geometry version')
+        pages = [(spec['number'], CutPage(
+                    {**spec, 'source_back': p['face_mode'] != 'backs'}, request['entries']),
+                  spec['side'] == 'reverse') for spec in p['pages']
+                 if selected_set is None or spec['number'] in selected_set]
+        total = len(p['pages'])
+    else:
+        copies = [entry for entry in request['entries'] for _ in range(entry['quantity'])]
+        if p.get('face_mode') == 'separate':
+            # Each copy's two faces occupy consecutive, ordinary card-sized cells.
+            copies = [face for entry in copies for face in
+                      ([entry, {**entry, 'image_path': entry['back_path'], 'back_path': None}]
+                       if entry.get('back_path') else [entry])]
+        sheets = []
+        for start in range(0, len(copies), p['per_page']):
+            page = copies[start:start + p['per_page']]
+            sheets.append((page, False))
+            if p.get('face_mode') == 'duplex':
+                sheets.append((page, True))
+        pages = [(number, page, reverse) for number, (page, reverse) in enumerate(sheets, 1)
+                 if selected_set is None or number in selected_set]
+        if p['calibration'] and (selected_set is None or len(sheets) + 1 in selected_set):
+            pages.append((len(sheets) + 1, None, False))
+        total = len(sheets) + int(p['calibration'])
+    sources = list(dict.fromkeys(source for _, page, reverse in pages if page is not None
+                                 for source in page_sources(page, reverse, p) if source))
     pixels = []
     for source in sources:
         with Image.open(source) as image:
@@ -272,15 +439,15 @@ def export_pdf(request, destination):
             # Budget PDF buffers using actual compressed resource sizes, rather
             # than assuming that high-resolution art is cheap to hold in memory.
             largest = max((sum(Path(prepared[source]['path']).stat().st_size for source in
-                               set((entry.get('back_path') if reverse else entry['image_path'])
-                                   for entry in page) if source)
+                               set(page_sources(page, reverse, p)) if source)
                            for _, page, reverse in pages if page is not None), default=1)
             page_workers = worker_count(len(pages), largest * 5)
-            digits = max(3, len(str(len(sheets) + int(p['calibration']))))
+            digits = max(3, len(str(total)))
             tasks = []
             for number, page, reverse in pages:
-                suffix = '-calibration' if page is None else ''
-                if page is not None and p.get('face_mode') == 'duplex':
+                proof = page is None or p.get('mode') == 'cut' and page.proof
+                suffix = '-calibration' if proof else ''
+                if not proof and p.get('face_mode') == 'duplex':
                     suffix = '-back' if reverse else '-front'
                 filename = str(Path(temp) / f'page-{number:0{digits}d}{suffix}.pdf')
                 tasks.append((number, page, reverse, p, prepared, request['deck_name'], filename))
@@ -291,12 +458,12 @@ def export_pdf(request, destination):
         else:
             pdf = new_pdf(destination, p, request['deck_name'])
             for _, page, reverse in pages:
-                if page is None:
-                    draw_calibration(pdf, p)
-                else:
-                    draw_sheet(pdf, page, reverse, p, prepared)
+                draw_page(pdf, page, reverse, p, prepared)
             pdf.save()
-    return dict(images=len(sources), cache_hits=hits, image_workers=workers, page_workers=page_workers,
+    artwork = artwork_report(pages[0][1], p, prepared) if p.get('artwork_trial') else None
+    if artwork and len(pages) > 1:
+        artwork['by_page'] = {str(number): artwork_report(page, p, prepared) for number, page, _ in pages}
+    return dict(images=len(sources), cache_hits=hits, image_workers=workers, page_workers=page_workers, artwork=artwork,
                 pages=archive_pages(destination) if split else [],
                 prepare_seconds=round(prepared_at-started, 3), total_seconds=round(time.monotonic()-started, 3))
 
@@ -305,4 +472,4 @@ if __name__ == '__main__':
     if sys.argv[1] == '--list-pages':
         print(json.dumps(archive_pages(Path(sys.argv[2]))))
     else:
-        print(json.dumps(export_pdf(json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2]))))
+        print(json.dumps(export_pdf(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')), Path(sys.argv[2]))))

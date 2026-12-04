@@ -1,3 +1,4 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -515,7 +516,7 @@ test('every card-generation HTTP entry point freezes history, reference and isol
 test('official printing HTTP picker, rollback, generation exclusions, cross-deck isolation and duplex export',async t=>{
   const printingId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',oracle='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   const {execFileSync}=await import('node:child_process');
-  const bytes=execFileSync('python3',['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGBA',(745,1040),(20,50,30,255)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
+  const bytes=execFileSync(testPython(),['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGBA',(745,1040),(20,50,30,255)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
   const printing={id:printingId,oracle_id:oracle,name:'Test Front // Test Back',layout:'transform',set:'qa',set_name:'Official QA',collector_number:'1',card_faces:[{name:'Test Front',image_uris:{normal:'https://cards.scryfall.io/normal/front.jpg',png:'https://cards.scryfall.io/png/front.png'}},{name:'Test Back',image_uris:{normal:'https://cards.scryfall.io/normal/back.jpg',png:'https://cards.scryfall.io/png/back.png'}}]};
   const officialFetcher=async url=>url.includes('scryfall.io')?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response(JSON.stringify({data:[printing],total_cards:1,has_more:false}),{headers:{'Content-Type':'application/json'}});
   const {app,request,fetchLocal,url,dir}=await setup(t,{officialFetcher});app.queue.setPaused(true);
@@ -542,7 +543,7 @@ test('official printing HTTP picker, rollback, generation exclusions, cross-deck
 
 test('decklist exact printings download in the background, persist distinct editions, de-duplicate and retry failures',async t=>{
  const A='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',O='cccccccc-cccc-cccc-cccc-cccccccccccc';
- const {execFileSync}=await import('node:child_process');const png=execFileSync('python3',['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGB',(745,1040)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
+ const {execFileSync}=await import('node:child_process');const png=execFileSync(testPython(),['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGB',(745,1040)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
  let fail=false,returnedSet='test';const officialFetcher=async url=>{if(url.includes('scryfall.io'))return new Response(png,{headers:{'Content-Type':'image/png'}});if(fail)throw Error('offline');const num=url.endsWith('/2')?'2':'1';return new Response(JSON.stringify({id:num==='2'?B:A,oracle_id:O,name:'Sol Ring',set:returnedSet,set_name:'Test printings',collector_number:num,lang:'en',image_uris:{png:'https://cards.scryfall.io/'+num+'.png'}}),{headers:{'Content-Type':'application/json'}});};
  const {app,request,fetchLocal,url}=await setup(t,{officialFetcher});app.queue.setPaused(true);
  const deck=(await request('/api/decks','POST',{name:'Mixed import',decklist:'2 x Sol Ring TEST 1\n1 Sol Ring (TEST) 2\n1 Forest',generate:true})).data;assert.equal(deck.cards.length,3);assert.equal(deck.queued,1,'only the plain Forest is queued for AI');const official=deck.cards.filter(c=>c.art_mode==='official');assert.equal(official.length,2);assert.equal(official[0].active_version_id,null,'request returns without waiting for scan downloads');
@@ -567,7 +568,7 @@ test('deck art-set HTTP workflow keeps each guide, generation history and export
 });
 
 test('Populate MTG art HTTP action fills only blank cards in the selected set and retains both faces',async t=>{
- const A='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',O='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';const {execFileSync}=await import('node:child_process');const bytes=execFileSync('python3',['-c',"from PIL import Image;import io,sys;b=io.BytesIO();Image.new('RGB',(745,1040)).save(b,format='PNG');sys.stdout.buffer.write(b.getvalue())"]);
+ const A='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',O='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';const {execFileSync}=await import('node:child_process');const bytes=execFileSync(testPython(),['-c',"from PIL import Image;import io,sys;b=io.BytesIO();Image.new('RGB',(745,1040)).save(b,format='PNG');sys.stdout.buffer.write(b.getvalue())"]);
  const printing={id:A,oracle_id:O,name:'Test Front // Test Back',set:'test',set_name:'Test',collector_number:'1',layout:'transform',card_faces:[{name:'Test Front',image_uris:{png:'https://cards.scryfall.io/front.png'}},{name:'Test Back',image_uris:{png:'https://cards.scryfall.io/back.png'}}]};
  const officialFetcher=async url=>url.includes('scryfall.io')?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response(JSON.stringify(url.includes('/search?')?{data:[printing],total_cards:1,has_more:false}:printing),{headers:{'Content-Type':'application/json'}});
  const {app,request,dir}=await setup(t,{officialFetcher}),deck=(await request('/api/decks','POST',{name:'Populate official',decklist:'1 Test Front // Test Back\n1 Forest'})).data;app.queue.setPaused(true);const original=deck.active_art_set_id,card=deck.cards[0],forest=deck.cards[1];app.store.addVersion(forest.id,{image_path:path.join(dir,'existing.png'),summary:{name:'Forest'}});app.store.run('UPDATE cards SET metadata=? WHERE id=?',JSON.stringify({name:printing.name,oracle_id:O}),card.id);
@@ -577,7 +578,7 @@ test('Populate MTG art HTTP action fills only blank cards in the selected set an
 
 test('single-card and multi-card PDFs pin versions, respect page ranges, ignore unrelated blanks and preserve inventory',async t=>{
  const {app,request,fetchLocal,url,dir}=await setup(t),deck=(await request('/api/decks','POST',{name:'Print selection',decklist:'8 Sol Ring\nSideboard\n2 Forest\nDeck\n1 Missing card'})).data,a=deck.cards.find(c=>c.name==='Sol Ring'),b=deck.cards.find(c=>c.name==='Forest');
- const {execFileSync}=await import('node:child_process');for(const [name,color]of [['old','red'],['new','blue'],['back','green'],['forest','yellow']])execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),sys.argv[2]).save(sys.argv[1])',path.join(dir,name+'.png'),color]);
+ const {execFileSync}=await import('node:child_process');for(const [name,color]of [['old','red'],['new','blue'],['back','green'],['forest','yellow']])execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),sys.argv[2]).save(sys.argv[1])',path.join(dir,name+'.png'),color]);
  const old=app.store.addVersion(a.id,{image_path:path.join(dir,'old.png'),summary:{name:a.name},faces:[{label:'back',image_path:path.join(dir,'back.png')}]}),current=app.store.addVersion(a.id,{image_path:path.join(dir,'new.png'),summary:{name:a.name}});app.store.addVersion(b.id,{image_path:path.join(dir,'forest.png'),summary:{name:b.name}});
  const scope={card_ids:[a.id],version_id:old,copies:1,art_set_id:deck.active_art_set_id,quality:'compact'};let preview=await request(`/api/decks/${deck.id}/print-preview`,'POST',scope);assert.equal(preview.status,200);assert.equal(preview.data.count,1);assert.deepEqual(preview.data.missing,[]);
  const boot=(await request('/api/bootstrap')).data;async function pdf(settings){const r=await fetchLocal(url+`/api/decks/${deck.id}/print.pdf`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':boot.token},body:JSON.stringify(settings)});const bytes=Buffer.from(await r.arrayBuffer());assert.equal(r.status,200,bytes.toString());return bytes.toString('latin1');}
@@ -588,7 +589,7 @@ test('single-card and multi-card PDFs pin versions, respect page ranges, ignore 
 });
 
 test('outer borders apply consistently to assets, PDFs and ZIPs while preserving source versions and per-set settings',async t=>{
- const {app,request,fetchLocal,url,dir}=await setup(t),deck=(await request('/api/decks','POST',{name:'Border finish',decklist:'1 Sol Ring'})).data,card=deck.cards[0],source=path.join(dir,'border-source.png');const {execFileSync}=await import('node:child_process');execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"orange").save(sys.argv[1])',source]);const version=app.store.addVersion(card.id,{image_path:source,summary:{name:card.name}}),original=fs.readFileSync(source),before=(await request('/api/bootstrap')).data.border_revision;
+ const {app,request,fetchLocal,url,dir}=await setup(t),deck=(await request('/api/decks','POST',{name:'Border finish',decklist:'1 Sol Ring'})).data,card=deck.cards[0],source=path.join(dir,'border-source.png');const {execFileSync}=await import('node:child_process');execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"orange").save(sys.argv[1])',source]);const version=app.store.addVersion(card.id,{image_path:source,summary:{name:card.name}}),original=fs.readFileSync(source),before=(await request('/api/bootstrap')).data.border_revision;
  const first=await fetchLocal(url+`/assets/${version}/image`);assert.equal(first.status,200);assert.notDeepEqual(Buffer.from(await first.arrayBuffer()),original);assert.deepEqual(fs.readFileSync(source),original);
  await request(`/api/decks/${deck.id}`,'PATCH',{border_settings:{style:'modern',width_mm:1.2}});assert.ok((await request('/api/bootstrap')).data.border_revision>before);await request(`/api/cards/${card.id}`,'PATCH',{border_settings:{style:'none',width_mm:0}});assert.deepEqual(Buffer.from(await(await fetchLocal(url+`/assets/${version}/image`)).arrayBuffer()),original);
  await request(`/api/cards/${card.id}`,'PATCH',{border_settings:{}});const boot=(await request('/api/bootstrap')).data;const pdf=await fetchLocal(url+`/api/decks/${deck.id}/print.pdf`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':boot.token},body:JSON.stringify({quality:'compact'})});assert.equal(pdf.status,200);const saved=fs.readdirSync(path.join(dir,'exports')).filter(n=>n.endsWith('.json')).map(n=>JSON.parse(fs.readFileSync(path.join(dir,'exports',n))));assert.equal(saved.at(-1).entries[0].original_image_path,source);assert.match(saved.at(-1).entries[0].image_path,/border-cache/);assert.equal(saved.at(-1).entries[0].border_settings.style,'modern');
@@ -598,7 +599,7 @@ test('outer borders apply consistently to assets, PDFs and ZIPs while preserving
 
 test('global print studio searches arbitrary official printings and prints mixed cross-deck artwork without altering decks',async t=>{
  const P='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';const {execFileSync}=await import('node:child_process');
- const bytes=execFileSync('python3',['-c',"from PIL import Image;import io,sys;b=io.BytesIO();Image.new('RGB',(744,1040),'orange').save(b,format='PNG');sys.stdout.buffer.write(b.getvalue())"]);
+ const bytes=execFileSync(testPython(),['-c',"from PIL import Image;import io,sys;b=io.BytesIO();Image.new('RGB',(744,1040),'orange').save(b,format='PNG');sys.stdout.buffer.write(b.getvalue())"]);
  const printing={id:P,name:'Random Real Card',set:'test',set_name:'Any printing',collector_number:'7',border_color:'borderless',image_uris:{normal:'https://cards.scryfall.io/normal/test.jpg',png:'https://cards.scryfall.io/png/test.png'}};
  const calls=[];const officialFetcher=async url=>{calls.push(url);return url.includes('scryfall.io')?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response(JSON.stringify({data:[printing],has_more:false,total_cards:1}),{headers:{'Content-Type':'application/json'}});};
  const {app,request,fetchLocal,url,dir}=await setup(t,{officialFetcher});app.queue.setPaused(true);
@@ -618,7 +619,7 @@ test('global print studio searches arbitrary official printings and prints mixed
 });
 
 test('quality endpoints report actual pixels, accept native export and import full-resolution images',async t=>{
- const {app,request,fetchLocal,url,dir}=await setup(t);const {execFileSync}=await import('node:child_process');const bytes=execFileSync('python3',['-c','from PIL import Image;import io,sys;b=io.BytesIO();Image.new("RGB",(3000,4200),"orange").save(b,format="PNG");sys.stdout.buffer.write(b.getvalue())']);const d=(await request('/api/decks','POST',{name:'Quality reports',decklist:'1 Sol Ring'})).data,source=path.join(dir,'hires.png');fs.writeFileSync(source,bytes);const version=app.store.addVersion(d.cards[0].id,{image_path:source,summary:{name:'Sol Ring'}});
+ const {app,request,fetchLocal,url,dir}=await setup(t);const {execFileSync}=await import('node:child_process');const bytes=execFileSync(testPython(),['-c','from PIL import Image;import io,sys;b=io.BytesIO();Image.new("RGB",(3000,4200),"orange").save(b,format="PNG");sys.stdout.buffer.write(b.getvalue())']);const d=(await request('/api/decks','POST',{name:'Quality reports',decklist:'1 Sol Ring'})).data,source=path.join(dir,'hires.png');fs.writeFileSync(source,bytes);const version=app.store.addVersion(d.cards[0].id,{image_path:source,summary:{name:'Sol Ring'}});
  const report=await request(`/api/versions/${version}/quality`);assert.equal(report.status,200);assert.deepEqual([report.data.faces[0].width,report.data.faces[0].height],[3000,4200]);assert.equal(report.data.faces[0].effective_ppi,1200);
  const imported=await request('/api/print-imports','POST',{name:'High-resolution import',front:'data:image/png;base64,'+bytes.toString('base64'),bleed_mm:0});assert.equal(imported.status,201,JSON.stringify(imported.data));assert.equal((await fetchLocal(url+`/print-import-assets/${imported.data.id}/front`)).status,200);
  const tray=await request('/api/print-tray','POST',{items:[{import_id:imported.data.id}]});assert.equal(tray.status,201);const preview=await request('/api/print/preview','POST',{quality:'full'});assert.equal(preview.data.quality,'full');assert.equal((await request('/api/print/preview','POST',{quality:'1200'})).status,200);assert.equal((await request('/api/print/preview','POST',{quality:'unknown'})).status,400);assert.equal((await request('/api/quality-refresh')).status,200);
@@ -647,14 +648,14 @@ test('separate-page print ZIPs preserve resolution, page ranges, duplex order an
  const deck=(await request('/api/decks','POST',{name:'Split sheets',decklist:'10 Sol Ring'})).data,card=deck.cards[0];
  const {execFileSync}=await import('node:child_process');
  const front=path.join(dir,'split-front.png'),back=path.join(dir,'split-back.png');
- execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1]);Image.new("RGB",(745,1040),"blue").save(sys.argv[2])',front,back]);
+ execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1]);Image.new("RGB",(745,1040),"blue").save(sys.argv[2])',front,back]);
  const version=app.store.addVersion(card.id,{image_path:front,summary:{name:card.name},faces:[{label:'back',image_path:back}]});
  const token=(await request('/api/bootstrap')).data.token;
  async function archive(route,settings){
   const response=await fetchLocal(url+route,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':token},body:JSON.stringify({quality:'600',packaging:'per_page',...settings})});
   assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'application/zip');assert.match(response.headers.get('content-disposition'),/-print-pages\.zip/);
   const filename=path.join(dir,'inspect.zip');fs.writeFileSync(filename,Buffer.from(await response.arrayBuffer()));
-  return JSON.parse(execFileSync('python3',['-c',`import zipfile,re,json,sys
+  return JSON.parse(execFileSync(testPython(),['-c',`import zipfile,re,json,sys
 with zipfile.ZipFile(sys.argv[1]) as archive:
  result=[]
  for name in archive.namelist():
@@ -680,7 +681,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 
 test('Scryfall picker forwards printing preferences, saves selected quality and downloads native PNGs',async t=>{
  const {execFileSync}=await import('node:child_process');
- const bytes=execFileSync('python3',['-c','from PIL import Image;import io,sys;b=io.BytesIO();Image.new("RGB",(745,1040),"green").save(b,format="PNG");sys.stdout.buffer.write(b.getvalue())']);
+ const bytes=execFileSync(testPython(),['-c','from PIL import Image;import io,sys;b=io.BytesIO();Image.new("RGB",(745,1040),"green").save(b,format="PNG");sys.stdout.buffer.write(b.getvalue())']);
  const printingId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',oracleId='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',requests=[];
  const printing={id:printingId,oracle_id:oracleId,name:'Sol Ring',set:'lea',set_name:'Limited Edition Alpha',collector_number:'269',type_line:'Artifact',lang:'en',image_uris:{png:'https://cards.scryfall.io/png/front/scan.png',normal:'https://cards.scryfall.io/normal/front/scan.jpg'}};
  const {app,request,fetchLocal,url}=await setup(t,{officialFetcher:async address=>{
@@ -719,7 +720,7 @@ test('each face prints as its own card for decks, saved versions and trays',asyn
  const card=deck.cards.find(c=>c.name==='Sol Ring'),single=deck.cards.find(c=>c.name==='Forest');
  const {execFileSync}=await import('node:child_process');
  const front=path.join(dir,'separate-front.png'),back=path.join(dir,'separate-back.png');
- execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(80,112),"red").save(sys.argv[1]);Image.new("RGB",(80,112),"blue").save(sys.argv[2])',front,back]);
+ execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(80,112),"red").save(sys.argv[1]);Image.new("RGB",(80,112),"blue").save(sys.argv[2])',front,back]);
  const version=app.store.addVersion(card.id,{image_path:front,summary:{name:card.name},faces:[{label:'back',image_path:back}]});
  app.store.addVersion(single.id,{image_path:front,summary:{name:single.name}});
  const route=`/api/decks/${deck.id}`,settings={face_mode:'separate',quality:'full',download_mode:'link'};
@@ -740,7 +741,7 @@ test('each face prints as its own card for decks, saved versions and trays',asyn
 test('completed print exports offer individual PDF links, stream stored members and recover older archives',async t=>{
  const {app,request,fetchLocal,url,dir}=await setup(t),deck=(await request('/api/decks','POST',{name:'Page links <test>',decklist:'10 Sol Ring'})).data,card=deck.cards[0];
  const {execFileSync}=await import('node:child_process');const source=path.join(dir,'page-link-source.png');
- execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1])',source]);
+ execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1])',source]);
  app.store.addVersion(card.id,{image_path:source,summary:{name:card.name}});
  const response=await request(`/api/decks/${deck.id}/print.pdf`,'POST',{packaging:'per_page',quality:'compact',download_mode:'link'});
  assert.equal(response.status,200);const info=response.data;assert.equal(info.pages.length,2);assert.match(info.filename,/-print-pages.zip$/);
@@ -763,7 +764,7 @@ test('completed print exports offer individual PDF links, stream stored members 
 
 test('print modal history restores matching exports, reuses files and isolates sets and selections',async t=>{
  const {app,request,dir}=await setup(t),deck=(await request('/api/decks','POST',{name:'Remember print',decklist:'2 Sol Ring\n1 Forest'})).data;
- const {execFileSync}=await import('node:child_process');const source=path.join(dir,'history-source.png');execFileSync('python3',['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1])',source]);
+ const {execFileSync}=await import('node:child_process');const source=path.join(dir,'history-source.png');execFileSync(testPython(),['-c','from PIL import Image;import sys;Image.new("RGB",(745,1040),"red").save(sys.argv[1])',source]);
  for(const card of deck.cards)app.store.addVersion(card.id,{image_path:source,summary:{name:card.name}});
  const root=`/api/decks/${deck.id}`,settings={packaging:'per_page',quality:'compact',calibration:true,download_mode:'link'};
  assert.equal((await request(root+'/print-history','POST',{})).data.saved_export,null);
@@ -802,7 +803,7 @@ test('Magic Set Editor templates import as ready frame sets without Codex',async
 test('uploaded artwork: written around by the provider, or composed locally with the current text',async t=>{
   const {app,request,dir,url,fetchLocal}=await setup(t);
   const {spawnSync}=await import('node:child_process');const crypto=await import('node:crypto');
-  const png=(colour,name)=>{const file=path.join(dir,name);const r=spawnSync('python3',['-c','import sys;from PIL import Image;Image.new("RGB",(1200,1680),sys.argv[2]).save(sys.argv[1])',file,colour]);assert.equal(r.status,0,String(r.stderr));const bytes=fs.readFileSync(file);return {bytes,upload:{name,data:'data:image/png;base64,'+bytes.toString('base64')}};};
+  const png=(colour,name)=>{const file=path.join(dir,name);const r=spawnSync(testPython(),['-c','import sys;from PIL import Image;Image.new("RGB",(1200,1680),sys.argv[2]).save(sys.argv[1])',file,colour]);assert.equal(r.status,0,String(r.stderr));const bytes=fs.readFileSync(file);return {bytes,upload:{name,data:'data:image/png;base64,'+bytes.toString('base64')}};};
   const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
   const deck=(await request('/api/decks','POST',{name:'Uploaded art',decklist:'1 Sol Ring'})).data;await request('/api/queue','POST',{paused:false});
   const card=deck.cards[0],first=png('#335577','my-painting.png');
@@ -841,8 +842,8 @@ test('uploaded artwork: written around by the provider, or composed locally with
 test('real Magic scan corners can be filled square black per deck with per-card overrides',async t=>{
   const printingId='cccccccc-cccc-cccc-cccc-cccccccccccc',oracle='dddddddd-dddd-dddd-dddd-dddddddddddd';
   const {execFileSync}=await import('node:child_process');
-  const pixels=png=>JSON.parse(execFileSync('python3',['-c',"from PIL import Image; import io,sys,json; im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGBA'); print(json.dumps([im.getpixel((0,0)),im.getpixel((372,520))]))"],{input:png}).toString());
-  const bytes=execFileSync('python3',['-c',"from PIL import Image,ImageDraw; import io,sys; m=Image.new('L',(745,1040),0); ImageDraw.Draw(m).rounded_rectangle((0,0,744,1039),radius=34,fill=255); im=Image.new('RGBA',(745,1040),(200,120,40,255)); im.putalpha(m); b=io.BytesIO(); im.save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
+  const pixels=png=>JSON.parse(execFileSync(testPython(),['-c',"from PIL import Image; import io,sys,json; im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGBA'); print(json.dumps([im.getpixel((0,0)),im.getpixel((372,520))]))"],{input:png}).toString());
+  const bytes=execFileSync(testPython(),['-c',"from PIL import Image,ImageDraw; import io,sys; m=Image.new('L',(745,1040),0); ImageDraw.Draw(m).rounded_rectangle((0,0,744,1039),radius=34,fill=255); im=Image.new('RGBA',(745,1040),(200,120,40,255)); im.putalpha(m); b=io.BytesIO(); im.save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);
   const printing={id:printingId,oracle_id:oracle,name:'Corner Test',layout:'normal',set:'qa',set_name:'Official QA',collector_number:'2',image_uris:{normal:'https://cards.scryfall.io/normal/c.jpg',png:'https://cards.scryfall.io/png/c.png'}};
   const officialFetcher=async url=>url.includes('scryfall.io')?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response(JSON.stringify({data:[printing],total_cards:1,has_more:false}),{headers:{'Content-Type':'application/json'}});
   const {app,request,fetchLocal,url}=await setup(t,{officialFetcher});app.queue.setPaused(true);
