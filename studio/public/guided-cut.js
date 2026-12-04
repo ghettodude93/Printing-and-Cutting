@@ -49,7 +49,13 @@ export class GuidedCutPage{
       const control=event.target.closest('[data-guided-action]');
       if(control)this.run(control.dataset.guidedAction);
     };
+    this.previewError=event=>{
+      if(!event.target.matches?.('.guided-pdf'))return;
+      event.target.hidden=true;
+      event.target.nextElementSibling.hidden=false;
+    };
     root.addEventListener('click',this.click);
+    root.addEventListener('error',this.previewError,true);
     this.ready=this.load();
   }
 
@@ -57,6 +63,7 @@ export class GuidedCutPage{
     this.disposed=true;
     clearTimeout(this.timer);
     this.root.removeEventListener('click',this.click);
+    this.root.removeEventListener('error',this.previewError,true);
   }
 
   async load(){
@@ -84,7 +91,7 @@ export class GuidedCutPage{
     if(read===this.batchRead){
       this.batch=batch;
       this.number??=batch.sheets.find(sheet=>moving(sheet))?.number??
-        batch.sheets.find(sheet=>sheet.state!=='completed-operator')?.number??batch.sheets.at(-1).number;
+        batch.sheets.find(sheet=>!['completed-operator','skipped'].includes(sheet.state))?.number??batch.sheets.at(-1).number;
       this.sheet=batch.sheets.find(sheet=>sheet.number===this.number);
     }
   }
@@ -149,7 +156,7 @@ export class GuidedCutPage{
     const sent=sheet.printed_front==='submitted';
     const printed=sent||state==='printed-confirmed';
     const readyToCut=printed&&(printable||state==='printed-confirmed');
-    const previousDone=batch.sheets.filter(s=>s.number<number).every(s=>s.state==='completed-operator');
+    const previousDone=batch.sheets.filter(s=>s.number<number).every(s=>['completed-operator','skipped'].includes(s.state));
     let action='';
     if(moving(sheet)){
       action=`<h2>${state==='native-cutting'?'Cutting':'Registering'}</h2>
@@ -163,10 +170,13 @@ export class GuidedCutPage{
         ${button('review','Report a problem')}</div>`;
     }else if(state==='completed-operator'){
       action='<h2>Complete</h2><p>This sheet was inspected and accepted.</p>';
+    }else if(state==='skipped'){
+      action='<h2>Sheet skipped</h2><p>This sheet was removed from the cutting queue.</p>';
     }else if(state==='inspection-required'){
       action=sheet.native_status==='registration-failed'?
         `<h2>Registration unsuccessful</h2><p>Check that all three marks are visible and the matching sheet is loaded straight.</p>${button('retry-registration','Prepare to retry',true)}`:
-        '<h2>Inspect the sheet</h2><p>Check the Portrait 4 and the physical sheet. Open the original print workflow for recovery.</p><a class="text-button" href="#print">Open Print studio</a>';
+        '<h2>Inspect the sheet</h2><p>Check the Portrait 4 and remove the interrupted sheet before continuing.</p>';
+      action+=button('skip','Skip inspected sheet');
     }else if(readyToCut){
       const atCutter=batch.popOutBench&&hardware.cutter==='ready';
       action=`<h2>${sent?'Sent to the Epson':'Ready to cut'}</h2><p>${physicalLabel} Load it face up at the left guide, black square upper left, without a mat. Fit the AutoBlade and clear the feed path.</p>
@@ -190,7 +200,8 @@ export class GuidedCutPage{
       <div class="guided-hardware"><span>Epson ET-2900 <strong>${printer}</strong></span>
       <span>Portrait 4 <strong>${state==='native-cutting'?'Cutting':state==='native-registering'?'Registering':cutter}</strong></span></div>
       <div class="guided-preview-grid"><div><h3>Sheet ${number} of ${total} <small>· ${sheet.cards.length} cards</small></h3>
-      ${pdf?`<iframe class="guided-pdf" title="Printable sheet ${number}" src="${escape(pdf)}&amp;preview=1#toolbar=0&view=Fit"></iframe>`:''}
+      ${pdf?`<img class="guided-pdf" width="1020" height="1320" alt="Printable sheet ${number}" src="${escape(pdf)}&amp;preview=1">
+        <p hidden>Preview unavailable. Open the printable PDF to review this sheet.</p>`:''}
       ${pdfLink}${nav}<details class="guided-details"><summary>Cards on this sheet</summary>
       <ol>${sheet.cards.map(name=>`<li>${escape(name)}</li>`).join('')}</ol></details></div><div class="guided-sheet-action">${action}</div></div>
       <a class="text-button" href="#settings">Advanced settings</a></section>`;
@@ -260,6 +271,7 @@ export class GuidedCutPage{
       stop:'Stop sending commands? Use the cutter’s Power button if motion must stop immediately.',
       accept:'Save this sheet as physically inspected and acceptable?',
       review:'Save this sheet as physically inspected and needing review?',
+      skip:'Confirm the cutter is idle and this sheet has been inspected and removed. Skip it?',
     };
     if(batch?.artworkProduction){delete prompts.print;delete prompts.cut;delete prompts.accept;}
     if(prompts[action]&&!this.confirm(prompts[action]))return;
@@ -321,6 +333,10 @@ export class GuidedCutPage{
         }
       }else if(action==='stop')await post(api,route('native-cancel'),{confirm:true});
       else if(action==='retry-registration')await post(api,route('artwork-retry-registration'),{confirm:true});
+      else if(action==='skip'){
+        await post(api,route('artwork-skip'),{confirm:true});
+        if(sheet.number<batch.sheets.length)this.number=sheet.number+1;
+      }
       else if(action==='accept'||action==='review'){
         await post(api,route('artwork-inspection'),{confirm:true,result:action==='accept'?'accepted':'needs-review',notes});
         if(action==='accept'&&batch.artworkProduction&&sheet.number<batch.sheets.length)this.number=sheet.number+1;

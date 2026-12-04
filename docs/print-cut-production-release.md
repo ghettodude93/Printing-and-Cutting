@@ -6,11 +6,13 @@
 - The production screen reuses the print tray and the deck's Print & Export menu. A job keeps its original cards, artwork, Letter PDFs, geometry and printer association. A multi-sheet PDF includes a short job ID and sheet number in waste below the layout.
 - Cut sends one user-authorized operation. The existing session verifies Portrait 4 V1.05, registration and AutoBlade before using the original speed-3 reverse contours. Partial sheets use only occupied original slots. Interrupted cuts require inspection.
 - Windows reports the user's Epson queue defaults as Plain and Standard. The existing manual glossy preset must be captured for Card Studio before silent printing. The Epson per-job preferences dialog returns the chosen preset without writing Windows preferences. Use the printable PDF if this setup cannot be verified.
-- At the first implementation checkpoint, 28 targeted tests passed, including the rebuilt Windows guard for all seven occupancies, and nine Python print tests passed. Browser and packaging work continued after that checkpoint. These are software checks with synthetic hardware.
+- Windows checks include the original 27 tests, every partial shape in the rebuilt USB guard, nine Python print tests and an Edge workflow with simulated devices. A repeat render of the seven reference cards matched all 2,550 × 3,300 pixels from the saved `ea068463` PDF at 300 DPI. The complete historical speed-3 command stream and the 3,503 drawing bytes matched the existing digests.
 
 ## Verify and package
 
-Use the existing portable build scripts from a committed checkout with a verified Windows runtime. To resume work mid-run, inspect `git status`, read the latest verification logs, run the targeted production and Edge browser suites, then package and smoke-test. No physical work is required for these steps.
+Run `deploy/windows/Build-Portable.ps1` from a committed checkout. Set `-RuntimeDirectory` to a verified bundle's `runtime` folder and `-OutputDirectory` to a new folder. Launch the resulting `Card-Studio.exe` beside the bundled runtime and application files. Quit any older copy using the same library before starting the new one. For a local upgrade, set `Card-Studio.library.txt` beside the launcher to the full path of the existing library. Keep the prior package in case you need to roll back.
+
+The full-page preview is drawn from the exact saved PDF through the Windows renderer in validate-only mode. If the preview is unavailable, open its PDF. For direct printing, the Epson job must expose non-borderless printable bounds and 100% scaling, and the current driver must accept the captured preferences. The preset is stored in Card Studio. It does not change the system queue defaults. On this PC, select the existing glossy preset if Card Studio prompts once.
 
 ## Physical acceptance
 

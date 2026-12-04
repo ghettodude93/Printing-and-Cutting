@@ -4,11 +4,11 @@ This Windows build prepares one front-only Letter sheet for native Portrait 4 V1
 
 ## Guided Print & Cut
 
-Open **Print & Cut** in the sidebar. Add exactly seven copies to the tray in **Print studio** and use **Print & Cut these 7**, or select seven cards in a deck and use the same action there. The guided sheet uses the saved artwork and automatically applies the fixed Koala Letter profile, automatic artwork extension, and the historical speed-3 reverse sequence. This leaves the existing print settings and calibration screens available for other work.
+Open **Print & Cut** in the sidebar, use **Print & Cut** from the print tray or selection bar, or choose **Print & Cut deck** from a deck's **Print & export** menu. The guided job uses saved artwork, groups the selected copies into sheets of up to seven and applies the fixed Koala Letter profile and historical speed-3 reverse sequence. The original print and calibration screens remain available.
 
-Open the printable PDF and print it using **Actual Size** and the listed Epson media settings. **Print one copy** is available when the matching Epson and its confirmed Koala matless driver preset were saved. A direct submission still requires confirming that the physical sheet printed correctly. Resolve an uncertain submission in the Windows queue before sending another copy.
+Use **Print** on the current sheet or **Print remaining sheets**. When Card Studio does not yet have the confirmed Koala matless Epson preset, set it up once in the Epson dialog or use the printable PDF at **Actual Size**. A direct submission reports that Windows queued the job. Resolve an uncertain submission in the Windows queue before sending another copy.
 
-Fully quit Silhouette Studio before **Check cutter**. Open Silhouette Studio was polling the cutter during the original readiness failure. Once it was closed, the standard USB helper verified Portrait 4 V1.05 and the unloaded state without any protocol or driver change. The guided workflow checks the empty cutter, then asks for separate confirmations to scan and cut. **Saved sheets** can reopen a prepared job. **Save as accepted** records the operator's decision about the finished artwork. Measured qualification remains in the original calibration workflow.
+Fully quit Silhouette Studio and leave the cutter empty for the first connection check of a session. An open instance was polling the same port during the original readiness failure. The new **Cut** control registers and cuts in the same authorized run. Full and partial sheets use the original occupied contours. **Saved sheets** can reopen an unfinished batch. Completing inspection records the operator's acceptance without creating a measured calibration record.
 
 ## Printing and cutting one sheet
 

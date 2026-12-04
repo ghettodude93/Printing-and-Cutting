@@ -1,5 +1,6 @@
-param([Parameter(Mandatory)][string]$Request,[switch]$ValidateOnly,[switch]$CaptureDriver,[switch]$PromptDriver,[switch]$QueueAction,[string]$VirtualOutput,[string]$RasterOutput)
+param([Parameter(Mandatory)][string]$Request,[switch]$ValidateOnly,[switch]$Preview,[switch]$CaptureDriver,[switch]$PromptDriver,[switch]$QueueAction,[string]$VirtualOutput,[string]$RasterOutput)
 $ErrorActionPreference = 'Stop'
+if ($Preview -and -not $ValidateOnly) { throw 'A preview cannot submit a print job.' }
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $job = Get-Content -LiteralPath $Request -Encoding utf8 -Raw | ConvertFrom-Json
 if ($QueueAction) {
@@ -30,7 +31,7 @@ public static class CardStudioDevMode {
     [DllImport("winspool.drv", SetLastError=true)] static extern bool ClosePrinter(IntPtr printer);
     [DllImport("winspool.drv", CharSet=CharSet.Unicode, SetLastError=true)] static extern int DocumentProperties(
         IntPtr owner, IntPtr printer, string name, IntPtr output, IntPtr input, int mode);
-    public static string Choose(string name) {
+    public static string Choose(string name,IntPtr owner) {
         const int Output=2, Prompt=4, Input=8, Ok=1, Cancel=2;
         IntPtr printer;
         if(!OpenPrinter(name,out printer,IntPtr.Zero)) throw new InvalidOperationException("Open the Epson print queue again.");
@@ -42,7 +43,7 @@ public static class CardStudioDevMode {
             if(DocumentProperties(IntPtr.Zero,printer,name,buffer,IntPtr.Zero,Output)!=Ok)
                 throw new InvalidOperationException("Could not read the Epson settings.");
             // The prompted settings are returned to Card Studio only. No printer update flag is used.
-            int result=DocumentProperties(IntPtr.Zero,printer,name,buffer,buffer,Input|Output|Prompt);
+            int result=DocumentProperties(owner,printer,name,buffer,buffer,Input|Output|Prompt);
             if(result==Cancel) return null;
             if(result!=Ok) throw new InvalidOperationException("The Epson settings dialog did not finish.");
             int count=(ushort)Marshal.ReadInt16(buffer,68)+(ushort)Marshal.ReadInt16(buffer,70);
@@ -104,7 +105,23 @@ public static class CardStudioDevMode {
 Add-Type -AssemblyName System.Runtime.WindowsRuntime,System.Drawing
 if ($CaptureDriver) {
     if ($PromptDriver) {
-        @{data=[CardStudioDevMode]::Choose($job.queue)} | ConvertTo-Json -Compress
+        Add-Type -AssemblyName System.Windows.Forms
+        $owner=[Windows.Forms.Form]::new()
+        $owner.Text='Card Studio - Epson preset'
+        $owner.StartPosition=[Windows.Forms.FormStartPosition]::CenterScreen
+        $owner.ShowInTaskbar=$true
+        $owner.Size=[Drawing.Size]::new(380,110)
+        $owner.TopMost=$true
+        $label=[Windows.Forms.Label]::new()
+        $label.Text='Choose your saved glossy preset in the Epson dialog.'
+        $label.Dock=[Windows.Forms.DockStyle]::Fill
+        $label.TextAlign=[Drawing.ContentAlignment]::MiddleCenter
+        $owner.Controls.Add($label)
+        try {
+            $owner.Show()
+            $owner.Activate()
+            @{data=[CardStudioDevMode]::Choose($job.queue,$owner.Handle)} | ConvertTo-Json -Compress
+        } finally { $owner.Dispose() }
         return
     }
     $printer=[Drawing.Printing.PrinterSettings]::new()
@@ -140,7 +157,7 @@ $page = $pdf.GetPage(0)
 $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
 $document = [Drawing.Printing.PrintDocument]::new()
 function Render-Page {
-    $ppi = if ($job.quality -eq 'high') { 1200 } else { 300 }
+    $ppi = if ($Preview) { 120 } elseif ($job.quality -eq 'high') { 1200 } else { 300 }
     $options = [Windows.Data.Pdf.PdfPageRenderOptions]::new()
     $options.DestinationWidth = [uint32][math]::Round($job.width / 25.4 * $ppi)
     $options.DestinationHeight = [uint32][math]::Round($job.height / 25.4 * $ppi)

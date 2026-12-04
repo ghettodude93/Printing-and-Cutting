@@ -308,7 +308,7 @@ export class Production{
         submitted&&['export-ready','reprinted'].includes(sheet.state)):
         mode==='cut'&&loadAndCut===true&&sheet.state==='printed-confirmed';
       if(artworkRun&&(!combined||this.store.get(`SELECT 1 FROM cut_sheets
-        WHERE batch_id=? AND number<? AND state<>'completed-operator' LIMIT 1`,id,n)))
+        WHERE batch_id=? AND number<? AND state NOT IN ('completed-operator','skipped') LIMIT 1`,id,n)))
         throw Error('Load this printed sheet after finishing the preceding sheets.');
       if(!combined&&!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
       if(mode==='trial'&&!qualified&&!artworkRun&&sheet.state!=='native-registered')
@@ -404,6 +404,16 @@ export class Production{
         throw Error('Only a failed registration can be retried on this sheet.');
       this.store.run("UPDATE cut_sheets SET state='printed-confirmed',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
       this.event(id,n,'native-artwork-registration-retry','Operator inspected the uncut sheet.');
+    },{immediate:true});
+    return this.detail(id);
+  }
+
+  skipArtworkSheet(id,n,{confirm}){
+    if(this.activeNative||confirm!==true)throw Error('Remove the inspected sheet before skipping it.');
+    this.store.transaction(()=>{
+      if(this.sheet(id,n).state!=='inspection-required')throw Error('Only a sheet awaiting inspection can be skipped here.');
+      this.store.run("UPDATE cut_sheets SET state='skipped',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
+      this.event(id,n,'native-artwork-skipped','Operator removed the sheet after inspection.');
     },{immediate:true});
     return this.detail(id);
   }

@@ -95,28 +95,34 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'card-studio-artwork-'));
   const printer={name:'Epson ET-2900 fixture',driver:'Fixture'};
   const passes=[],prints=[];
-  let failRegistration=false;
+  let failRegistration=false,failPrinting=false,connected=true,holdCut=false;
   let cuts=0;
-  const app=createStudio({library:directory,seed:false,accessEnvironment:{},
+  const options={library:directory,seed:false,accessEnvironment:{},
     listPrinters:async()=>[printer],
     submitPrint:async(config,filename,member)=>{
       assert.equal(config.color,'color');
       assert.equal(config.quality,'high');
       assert.equal(config.queue,printer.name);
       assert.ok(member.offset>0&&fs.existsSync(filename));
+      if(failPrinting)throw Error('Fixture Epson disconnected during submission.');
       prints.push(config);
       return {status:'submitted',document:config.name};
     },
     nativeCutter:{available:true,
       discover:async()=>({devices:[]}),
-      discoverPopOut:async()=>[{id:device}],
+      discoverPopOut:async()=>connected?[{id:device}]:[],
       probePopOut:async id=>({device:id,firmware,status:'unloaded'}),
-      sessionPopOut:async(job,mode,_signal,run)=>{
+      sessionPopOut:async(job,mode,signal,run)=>{
         if(job.paths.length===7)assert.equal(digest(job),reverseHash);
         passes.push([mode,job.paths.length]);
-        return run({registerPopOut:async()=>!failRegistration,cutPopOut:async()=>{cuts++;return {observed:true};}});
+        return run({registerPopOut:async()=>!failRegistration,cutPopOut:async()=>{
+          if(holdCut)await delay(60000,null,{signal});
+          cuts++;
+          return {observed:true};
+        }});
       }},
-  });
+  };
+  let app=createStudio(options);
   try{
     const origin=await app.listen(0);
     const {token}=await (await fetch(origin+'/api/bootstrap')).json();
@@ -222,6 +228,52 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     await waitForSheet(2,'native-await-inspection');
     await post(inspect(2),{confirm:true,result:'accepted'});
     assert.deepEqual(passes.slice(-3),[['trial',7],['trial',7],['trial',2]]);
+    assert.equal(cuts,3);
+
+    const recovery=await post('print/pdf',{...settings,cut_artwork_production:true,
+      items:[{id:tray.items[0].id,quantity:3}],cut_printer:printer.name,
+      cut_printer_settings:JSON.stringify([printer.driver,'Premium Photo Paper Glossy','high','color',false,100,false,preset])});
+    const recoveryPrint='production/print/'+recovery.batch_id+'/1';
+    const recoveryCut='production/artwork-cut/'+recovery.batch_id+'/1';
+    const readRecovery=async()=>await (await fetch(origin+'/api/production/batch/'+recovery.batch_id)).json();
+    failPrinting=true;
+    await post(recoveryPrint,printing,400);
+    assert.equal((await readRecovery()).sheets[0].printed_front,'uncertain');
+    await post(recoveryCut,{confirm:true},400);
+    failPrinting=false;
+    await post(recoveryPrint,printing,400);
+    await post(recoveryPrint,{...printing,confirmRetry:true});
+    connected=false;
+    await post(recoveryCut,{confirm:true},409);
+    assert.equal((await readRecovery()).sheets[0].state,'export-ready');
+    connected=true;
+    holdCut=true;
+    await post(recoveryCut,{confirm:true},202);
+    await post(recoveryCut,{confirm:true},400);
+    await post('production/native-cancel/'+recovery.batch_id+'/1',{confirm:true});
+    for(let i=0;i<40&&(await readRecovery()).sheets[0].state!=='inspection-required';i++)await delay(10);
+    assert.equal((await readRecovery()).sheets[0].native_status,'interrupted');
+    await post('production/artwork-retry-registration/'+recovery.batch_id+'/1',{confirm:true},400);
+    assert.equal(cuts,3);
+
+    const archived=Buffer.from(await (await fetch(origin+job.pages[1].view_url)).arrayBuffer());
+    await app.close();
+    app=createStudio(options);
+    const reopened=await app.listen(0);
+    const saved=await (await fetch(reopened+'/api/production/batch/'+job.batch_id)).json();
+    assert.deepEqual(saved.sheets.map(s=>s.state),['completed-operator','completed-operator']);
+    assert.equal(saved.artworkPrinter,printer.name);
+    assert.deepEqual(Buffer.from(await (await fetch(reopened+job.pages[1].view_url)).arrayBuffer()),archived);
+    const interrupted=await (await fetch(reopened+'/api/production/batch/'+recovery.batch_id)).json();
+    assert.equal(interrupted.sheets[0].state,'inspection-required');
+    const nextToken=(await (await fetch(reopened+'/api/bootstrap')).json()).token;
+    const skipped=await fetch(reopened+'/api/production/artwork-skip/'+recovery.batch_id+'/1',{
+      method:'POST',headers:{...headers,'X-Studio-Token':nextToken,Origin:reopened},body:JSON.stringify({confirm:true}),
+    });
+    assert.equal(skipped.status,200);
+    assert.equal((await skipped.json()).sheets[0].state,'skipped');
+    fs.appendFileSync(path.join(directory,'exports',job.batch_id+'.zip'),'damaged');
+    assert.equal((await fetch(reopened+'/api/production/batch/'+job.batch_id)).status,409);
     assert.equal(cuts,3);
   }finally{
     await app.close();

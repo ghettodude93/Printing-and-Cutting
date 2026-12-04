@@ -22,7 +22,7 @@ import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
 import {pythonExecutable} from './python-runtime.mjs';
-import {windowsPrinters,windowsPrint,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
+import {windowsPrinters,windowsPrint,windowsPrintPreview,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
 import {ProductionSettings} from './production-settings.mjs';
 import {Calibration,isPopOutCalibration} from './calibration.mjs';
 import {WIDE_POP_OUT_PROFILE,savedPopOutOrder} from './portrait4-popout.mjs';
@@ -80,6 +80,7 @@ export function createStudio(options = {}) {
     return JSON.parse(stdout).pages;
   });
   const checkedCutFiles=new Map();
+  const printPreviews=new Map();
   const publicMode=Boolean((options.accessEnvironment||process.env).CARD_STUDIO_PUBLIC_URL);
   const framePreview=new DeckFramePreview(store,root,frames,borders,{python:runner.python});
   const chat=new StudioChat(store,root,{queue,frames,artStyles},notify,runner);
@@ -264,9 +265,20 @@ export function createStudio(options = {}) {
         if(parts[3]==='pages'&&parts.length===5){
           const page=saved.pages?.find(page=>String(page.number)===parts[4]);
           if(!page)throw new HttpError(404,'Print page not found.');
-          if(!publicMode&&saved.plan?.artwork_production&&url.searchParams.get('preview')==='1'){
-            res.setHeader('X-Frame-Options','SAMEORIGIN');
-            res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'self'");
+          if(url.searchParams.get('preview')==='1'){
+            if(publicMode||!saved.plan?.artwork_production)throw new HttpError(404,'Print preview is unavailable.');
+            const key=parts[2]+':'+page.number+':'+saved.artifact_hash;
+            if(!printPreviews.has(key)){
+              if(printPreviews.size>=8)printPreviews.delete(printPreviews.keys().next().value);
+              const previewOptions={width:saved.plan.width,height:saved.plan.height};
+              printPreviews.set(key,windowsPrintPreview(root,previewOptions,filename,page).catch(()=>{
+                printPreviews.delete(key);
+                throw new HttpError(503,'Preview could not be drawn. Open the printable PDF.');
+              }));
+            }
+            const preview=await printPreviews.get(key);
+            res.writeHead(200,{'Content-Type':'image/png','Content-Length':preview.length,'Cache-Control':'private, max-age=600'});
+            return res.end(preview);
           }
           return file(res,filename,url.searchParams.get('view')==='1'?null:page.name,page,req.headers.range||'');
         }
@@ -464,11 +476,13 @@ export function createStudio(options = {}) {
           if(!savedArtworkTrial(batchId,saved.plan))throw new HttpError(409,'Open the saved seven-card artwork sheet.');
           return send(res,200,production.recordArtworkInspection(batchId,Number(sheetNumber),request));
         }
-        if(['artwork-cut','artwork-retry-registration'].includes(action)&&parts.length===5&&req.method==='POST'){
+        if(['artwork-cut','artwork-retry-registration','artwork-skip'].includes(action)&&parts.length===5&&req.method==='POST'){
           const request=await body(req,4000),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(!savedArtworkProduction(batchId,saved.plan))throw new HttpError(409,'Open the original Print & Cut production job.');
-          const number=Number(sheetNumber),sheet=production.sheet(batchId,number);
+          const number=Number(sheetNumber);
           if(action==='artwork-retry-registration')return send(res,200,production.retryArtworkRegistration(batchId,number,request));
+          if(action==='artwork-skip')return send(res,200,production.skipArtworkSheet(batchId,number,request));
+          production.sheet(batchId,number);
           if(!production.popOutBench)throw new HttpError(409,'Check the empty Portrait 4 before loading the printed sheet.');
           const devices=await nativeCutter.discoverPopOut();
           if(spool.active)throw new HttpError(409,'Wait for the current print submission before cutting.');

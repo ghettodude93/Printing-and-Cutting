@@ -20,8 +20,8 @@ export async function windowsPrinters(){
   }catch{throw Error('Windows could not list its print queues. Check the Print Spooler and the Epson driver.');}
 }
 
-export async function windowsPrint(root,config,source,member){
-  if(process.platform!=='win32')throw Error('Direct printing requires Windows.');
+async function withPrintPage(config,source,member,work){
+  if(!member||member.size>100*1024*1024)throw Error('The saved PDF page is too large or unavailable.');
   const workspace=await fs.mkdtemp(path.join(os.tmpdir(),'card-studio-print-'));
   try{
     const pdf=path.join(workspace,'page.pdf'),request=path.join(workspace,'request.json');
@@ -32,6 +32,13 @@ export async function windowsPrint(root,config,source,member){
       await fs.writeFile(pdf,bytes,{flag:'wx'});
     }finally{await handle.close();}
     await fs.writeFile(request,JSON.stringify({...config,pdf}),{flag:'wx'});
+    return await work(request,workspace);
+  }finally{await fs.rm(workspace,{recursive:true,force:true});}
+}
+
+export async function windowsPrint(root,config,source,member){
+  if(process.platform!=='win32')throw Error('Direct printing requires Windows.');
+  return withPrintPage(config,source,member,async request=>{
     try{
       const {stdout}=await run(powershell(),['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',path.join(root,'deploy','windows','Print-Page.ps1'),request],
         {windowsHide:true,timeout:120000,maxBuffer:12000});
@@ -41,7 +48,18 @@ export async function windowsPrint(root,config,source,member){
       throw Error(detail?.slice(detail.indexOf('Card Studio:')+13).trim().slice(0,240)||
         'Windows could not confirm print submission. Check the printer and its queue before retrying.');
     }
-  }finally{await fs.rm(workspace,{recursive:true,force:true});}
+  });
+}
+
+export async function windowsPrintPreview(root,config,source,member){
+  if(process.platform!=='win32')throw Error('The built-in PDF preview requires Windows.');
+  return withPrintPage(config,source,member,async(request,workspace)=>{
+    const raster=path.join(workspace,'preview.png');
+    await run(powershell(),['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',
+      path.join(root,'deploy','windows','Print-Page.ps1'),request,'-ValidateOnly','-Preview','-RasterOutput',raster],
+    {windowsHide:true,timeout:30000,maxBuffer:12000});
+    return fs.readFile(raster);
+  });
 }
 
 export async function captureWindowsPrinter(root,queue,{prompt=false}={}){
@@ -50,9 +68,9 @@ export async function captureWindowsPrinter(root,queue,{prompt=false}={}){
   try{
     const request=path.join(workspace,'request.json');
     await fs.writeFile(request,JSON.stringify({queue}),{flag:'wx'});
-    const {stdout}=await run(powershell(),['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',
+    const {stdout}=await run(powershell(),[...(prompt?['-STA']:[]),'-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',
       path.join(root,'deploy','windows','Print-Page.ps1'),request,'-CaptureDriver',...(prompt?['-PromptDriver']:[])],
-      {windowsHide:true,timeout:prompt?180000:15000,maxBuffer:200000});
+      {windowsHide:!prompt,timeout:prompt?180000:15000,maxBuffer:200000});
     return JSON.parse(stdout).data;
   }finally{await fs.rm(workspace,{recursive:true,force:true});}
 }

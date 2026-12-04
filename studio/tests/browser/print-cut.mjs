@@ -154,6 +154,7 @@ try{
   await page.goto(host+'/#print');
   await page.getByRole('button',{name:'Print & Cut',exact:true}).click();
   await page.getByRole('heading',{name:'Ready to print'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('.guided-pdf')?.naturalWidth===1020);
   if(process.env.CARD_STUDIO_GUIDED_SCREENSHOT)await page.screenshot({path:process.env.CARD_STUDIO_GUIDED_SCREENSHOT});
   const guidedPDF=await page.getByRole('link',{name:'Open printable PDF'}).getAttribute('href');
   assert.equal((await page.request.get(host+guidedPDF)).headers()['content-type'],'application/pdf');
