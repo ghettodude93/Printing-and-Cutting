@@ -42,7 +42,15 @@ export class SpoolJobs {
     try{
       const queue=(await this.list()).find(q=>q.name===saved.queue&&q.driver===saved.printerDriver);
       if(!queue)throw Error('The saved printer or driver is unavailable. Check Windows and Settings.');
-      const ink=[...spec.marks,...spec.cards.map(item=>item.bleed),...(spec.proof?.box?[spec.proof.box]:spec.proof?.crosses??[])];
+      const artBounds=item=>{
+        if(!plan.artwork_trial||plan.compensation.method==='off')return item.bleed;
+        const {trim}=item,{printable}=plan;
+        // Conservative driver check for the complete compensated PDF, including its waste-area ink.
+        const x=Math.max(printable.x,trim.x-2),y=Math.max(printable.y,trim.y-2);
+        return {x,y,w:Math.min(printable.x+printable.w,trim.x+trim.w+2)-x,
+          h:Math.min(printable.y+printable.h,trim.y+trim.h+2)-y};
+      };
+      const ink=[...spec.marks,...spec.cards.map(artBounds),...(spec.proof?.box?[spec.proof.box]:spec.proof?.crosses??[])];
       if(spec.proof||plan.diagnostic)ink.push({x:plan.printable.x+4,y:plan.printable.y+2,w:plan.printable.w-8,h:12});
       const x=Math.min(...ink.map(r=>r.x)),y=Math.min(...ink.map(r=>r.y));
       const bounds={x,y,w:Math.max(...ink.map(r=>r.x+r.w))-x,h:Math.max(...ink.map(r=>r.y+r.h))-y};

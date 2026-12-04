@@ -19,12 +19,13 @@ from reportlab import rl_config
 from reportlab.pdfbase.pdfdoc import PDFImageXObject
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
+from studio.print_artwork import METHODS, TARGET_MM, artwork_regions, box, prepare_artwork
 
 rl_config.useA85 = 0
 # Prepared files contain a small header followed by a PDF-ready lossless stream.
-HEADER = struct.Struct('!8sIIB')
-MAGIC = b'CFPRINT1'
-CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+HEADER = struct.Struct('!8sIIBBBBB')
+MAGIC = b'CFPRINT2'
+CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name('print_artwork.py').read_bytes()).hexdigest()
 
 
 def archive_pages(filename):
@@ -84,10 +85,11 @@ def parallel_map(function, tasks, workers):
 
 def resource_info(filename):
     with open(filename, 'rb') as stream:
-        magic, width, height, native = HEADER.unpack(stream.read(HEADER.size))
+        magic, width, height, native, method, r, g, b = HEADER.unpack(stream.read(HEADER.size))
     if magic != MAGIC:
         raise ValueError('Invalid prepared print image')
-    return dict(path=str(filename), width=width, height=height, native=bool(native))
+    return dict(path=str(filename), width=width, height=height, native=bool(native),
+                method=METHODS[method], color=(r, g, b) if METHODS[method] == 'black' else None)
 
 
 def prepare_image(task):
@@ -96,13 +98,19 @@ def prepare_image(task):
     settings = {key: p[key] for key in ('quality', 'card_width', 'card_height', 'bleed')}
     if p.get('mode') == 'cut':
         settings['fit'] = 'print-cut-pad-v1'
+    compensation = p.get('compensation')
+    extended = compensation and compensation['method'] != 'off'
+    corrected = compensation and (extended or compensation['enlarge'])
+    if corrected:
+        settings.update(compensation=compensation, radius=p['radius'])
     key = hashlib.sha256(json.dumps([CACHE_VERSION, str(Path(source).resolve()), stat.st_size,
                                     stat.st_mtime_ns, settings], sort_keys=True).encode()).hexdigest()
     filename = Path(cache) / (key + '.flate')
     if filename.exists():
         return source, resource_info(filename), True
     with Image.open(source) as raw:
-        native = p['quality'] == 'full' and not p['bleed'] and raw.mode == 'RGB' and is_srgb(raw)
+        method, color = None, None
+        native = not corrected and p['quality'] == 'full' and not p['bleed'] and raw.mode == 'RGB' and is_srgb(raw)
         if native:
             image = raw.copy()
         else:
@@ -117,9 +125,12 @@ def prepare_image(task):
             target = min(2400, native_ppi) if p['quality'] == 'full' else {'compact': 300, '600': 600, '1200': 1200}[p['quality']]
             width = round(p['card_width'] / 25.4 * target)
             height = round(p['card_height'] / 25.4 * target)
-            image = ImageOps.pad(image, (width, height), method=Image.Resampling.LANCZOS, color='white')
-            bx = by = round(p['bleed'] / 25.4 * target)
-            if bx or by:
+            bx = by = round((TARGET_MM if extended else p['bleed']) / 25.4 * target)
+            if corrected:
+                image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target)
+            else:
+                image = ImageOps.pad(image, (width, height), method=Image.Resampling.LANCZOS, color='white')
+            if not corrected and (bx or by):
                 extended = Image.new('RGB', (width + 2 * bx, height + 2 * by))
                 extended.paste(image, (bx, by))
                 if bx:
@@ -133,7 +144,7 @@ def prepare_image(task):
         compressed = zlib.compress(image.tobytes(), 3)
         with tempfile.NamedTemporaryFile(dir=cache, suffix='.tmp', delete=False) as out:
             temporary = Path(out.name)
-            out.write(HEADER.pack(MAGIC, image.width, image.height, native))
+            out.write(HEADER.pack(MAGIC, image.width, image.height, native, METHODS.index(method), *(color or (0, 0, 0))))
             out.write(compressed)
         try:
             os.replace(temporary, filename)
@@ -221,24 +232,63 @@ def draw_calibration(pdf, p):
 
 
 def draw_cut_sheet(pdf, page, p, prepared):
-    for card, entry in page:
+    use_extension = p.get('compensation', {}).get('method', 'off') != 'off'
+    regions = artwork_layout(page, p, prepared)[0] if use_extension else None
+    for index, (card, entry) in enumerate(page):
         source = entry['image_path']
         if not source:
             continue
+        trim, resource = card['trim'], prepared[source]
         b = card['bleed']
+        pdf.saveState()
+        if use_extension:
+            clip = pdf.beginPath()
+            for left, top, right, bottom in regions[index]:
+                clip.rect(left * mm, (p['height'] - bottom) * mm, (right-left) * mm, (bottom-top) * mm)
+            pdf.clipPath(clip, stroke=0, fill=0)
+            if resource['color'] is not None:
+                pdf.setFillColorRGB(*(value / 255 for value in resource['color']))
+                pdf.rect((trim['x']-TARGET_MM) * mm, (p['height']-trim['y']-trim['h']-TARGET_MM) * mm,
+                         (trim['w']+2*TARGET_MM) * mm, (trim['h']+2*TARGET_MM) * mm, stroke=0, fill=1)
+                b = trim
+            else:
+                b = dict(x=trim['x']-TARGET_MM, y=trim['y']-TARGET_MM,
+                         w=trim['w']+2*TARGET_MM, h=trim['h']+2*TARGET_MM)
         angle = card['rotation']
         rotated = angle in (90, 270)
         w, h = (b['h'], b['w']) if rotated else (b['w'], b['h'])
-        pdf.saveState()
         pdf.translate((b['x'] + b['w'] / 2) * mm, (p['height'] - b['y'] - b['h'] / 2) * mm)
         pdf.rotate(-angle)
-        draw_resource(pdf, prepared[source], -w * mm / 2, -h * mm / 2, w * mm, h * mm)
+        draw_resource(pdf, resource, -w * mm / 2, -h * mm / 2, w * mm, h * mm)
         pdf.restoreState()
     pdf.setFillColorRGB(0, 0, 0)
     for mark in page.marks:
         pdf.rect(mark['x'] * mm, (p['height'] - mark['y'] - mark['h']) * mm,
                  mark['w'] * mm, mark['h'] * mm, stroke=0, fill=1)
     pdf.showPage()
+
+
+def artwork_layout(page, p, prepared):
+    colors = [prepared.get(entry['image_path'], {}).get('color') for _, entry in page]
+    return artwork_regions([box(card['trim']) for card, _ in page], colors, box(p['printable']),
+                           list(map(box, p['exclusions'])) if page.side == 'first' else [])
+
+
+def artwork_report(page, p, prepared):
+    methods = [prepared[entry['image_path']]['method'] for _, entry in page]
+    if p['compensation']['method'] == 'off':
+        return {'warnings': ['Using the original 0.5 mm bleed. Outward cutting errors may leave white edges.']}
+    _, conflicts, limited = artwork_layout(page, p, prepared)
+    count = methods.count('black')
+    warnings = [f'Up to 2 mm of artwork extension. {count} of {len(methods)} cards use matching dark border fill.']
+    if conflicts:
+        pairs = ', '.join(f'{a}/{b} ({coverage:g} mm each)' for (a, b), coverage in sorted(conflicts.items()))
+        warnings.append('Competing artwork splits the available gaps between slots: ' + pairs + '.')
+        warnings.append('White slivers or neighboring color can still show if the cut exceeds its share of the gap.')
+    if limited:
+        warnings.append('Print limits, registration clearances or neighboring trims clip extension at slots ' +
+                        ', '.join(map(str, sorted(limited))) + '.')
+    return {'methods': methods, 'warnings': warnings}
 
 
 class CutPage(list):
@@ -401,7 +451,8 @@ def export_pdf(request, destination):
             for _, page, reverse in pages:
                 draw_page(pdf, page, reverse, p, prepared)
             pdf.save()
-    return dict(images=len(sources), cache_hits=hits, image_workers=workers, page_workers=page_workers,
+    artwork = artwork_report(pages[0][1], p, prepared) if p.get('artwork_trial') else None
+    return dict(images=len(sources), cache_hits=hits, image_workers=workers, page_workers=page_workers, artwork=artwork,
                 pages=archive_pages(destination) if split else [],
                 prepare_seconds=round(prepared_at-started, 3), total_seconds=round(time.monotonic()-started, 3))
 

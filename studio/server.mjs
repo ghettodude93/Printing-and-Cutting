@@ -138,6 +138,10 @@ export function createStudio(options = {}) {
     const {saved}=await savedPrintExport(record.export_id);
     return {...printDownloadInfo(record.export_id,saved),completed_at:record.completed_at,reused:true};
   }
+  function savedArtworkTrial(batchId,plan){
+    const scope=JSON.parse(production.batch(batchId).scope);
+    return plan.artwork_trial===true&&scope.artworkTrial===true&&scope.popOutOrder==='reverse';
+  }
   async function printPreview(settings,resolved){
     if(settings.production_mode==='cut'){
       const plan=planCut(settings,resolved.entries,production.validations(),{allowAlternative:true});
@@ -145,6 +149,10 @@ export function createStudio(options = {}) {
     }
     const plan=planPrint(settings,printCount(resolved.entries,settings));
     return {...plan,missing:resolved.missing,saved_export:await cachedPrintInfo(printHistory.match(resolved,settings,plan))};
+  }
+  function selectArtworkFronts(settings){
+    if(settings.production_mode==='cut'&&settings.cut_artwork_trial===true)return {...settings,face_mode:'fronts'};
+    return settings;
   }
   async function printHistoryResponse(settings,resolved,label,resolve){
     printHistory.adoptLegacy(resolved.print_scope,label,settings,resolve,planPrint);
@@ -194,12 +202,15 @@ export function createStudio(options = {}) {
     try{
       fs.writeFileSync(temporary,JSON.stringify(saved));
       const {stdout}=await run(runner.python,[path.join(root,'studio/print_deck.py'),temporary,output],{timeout:180000,maxBuffer:1000000});
-      if(split)saved.pages=JSON.parse(stdout).pages;
+      const render=split||plan.artwork_trial?JSON.parse(stdout):null;
+      if(split)saved.pages=render.pages;
       if(cut){
         if(sourceFingerprint!==printHistory.fingerprint(resolved,plan))throw new HttpError(409,'A print input changed while the PDF was being rendered. Export again.');
         saved.input_fingerprint=sourceFingerprint;saved.artifact_hash=await artifactHash(output);
+        if(plan.artwork_trial)saved.artwork=render.artwork;
         fs.writeFileSync(temporary,JSON.stringify(saved));fs.renameSync(temporary,input);
-        production.register(exportId,label,resolved.print_scope,plan,saved.artifact_hash,saved.pages??null);
+        const scope=plan.artwork_trial?{...resolved.print_scope,artworkTrial:true,popOutOrder:'reverse'}:resolved.print_scope;
+        production.register(exportId,label,scope,plan,saved.artifact_hash,saved.pages??null);
       }else{
         if(split)fs.writeFileSync(input,JSON.stringify(saved));
         printHistory.remember(resolved,settings,plan,exportId,sourceFingerprint);
@@ -367,9 +378,10 @@ export function createStudio(options = {}) {
           const trusted=preferences.read().cutter;
           const authorized=trusted?.id===saved.plan.profile.cutter&&trusted?.firmware===saved.plan.profile.firmware;
           const calibrationKind=saved.plan.diagnostic??null;
-          const popOutSpecimen=isPopOutCalibration(calibrationKind)&&calibration.artifactForRun(batchId)!==batchId;
+          const artworkTrial=savedArtworkTrial(batchId,saved.plan);
+          const popOutSpecimen=artworkTrial||isPopOutCalibration(calibrationKind)&&calibration.artifactForRun(batchId)!==batchId;
           const sheets=batch.sheets.map(s=>({...s,printed_front:spool.latest(batchId,s.front)?.status??null,printed_back:spool.latest(batchId,s.back)?.status??null}));
-          return send(res,200,{...batch,sheets,calibrationKind,matless,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
+          return send(res,200,{...batch,sheets,calibrationKind,matless,artworkTrial,artwork:saved.artwork,directPrint:preferences.read().printerConfirmed&&!publicMode,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
             nativeConfigured,popOutSpecimen,popOutBench:popOutSpecimen&&Boolean(production.popOutBench)&&!publicMode,
             requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
             nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
@@ -397,8 +409,9 @@ export function createStudio(options = {}) {
           const sheet=production.sheet(batchId,Number(sheetNumber));
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(!sheet.front_output)throw new HttpError(409,'The original cutting-side page is unavailable.');
-          if(isPopOutCalibration(saved.plan.diagnostic)){
-            const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
+          const artworkTrial=savedArtworkTrial(batchId,saved.plan);
+          if(artworkTrial||isPopOutCalibration(saved.plan.diagnostic)){
+            const makeJob=artworkTrial||saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
             const order=savedPopOutOrder(JSON.parse(production.batch(batchId).scope));
             const job=makeJob(saved.plan,sheet.number,'0'.repeat(32),{order});
             return send(res,200,{paths:job.paths.length});
@@ -410,7 +423,7 @@ export function createStudio(options = {}) {
           let job=null;
           if(action==='simulate'||!['printed','skip'].includes(request.action)){
             const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
-            const specimen=isPopOutCalibration(saved.plan.diagnostic)&&calibration.artifactForRun(batchId)!==batchId;
+            const specimen=savedArtworkTrial(batchId,saved.plan)||isPopOutCalibration(saved.plan.diagnostic)&&calibration.artifactForRun(batchId)!==batchId;
             if(isMatless(saved.plan)&&request.action!=='reprint'&&(!specimen||action!=='sheet'||!['loaded','uncertain'].includes(request.action)))
               throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
             if(action==='simulate')job=simulationJob(saved.plan,n);
@@ -424,10 +437,11 @@ export function createStudio(options = {}) {
           const {saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           if(isMatless(saved.plan)){
             const artifact=calibration.artifactForRun(batchId);
-            if(artifact===batchId||!isPopOutCalibration(saved.plan.diagnostic)||
-              calibration.row(artifact).kind!==saved.plan.diagnostic||!production.popOutBench)
+            const artworkTrial=savedArtworkTrial(batchId,saved.plan);
+            if(!production.popOutBench||!artworkTrial&&(artifact===batchId||!isPopOutCalibration(saved.plan.diagnostic)||
+              calibration.row(artifact).kind!==saved.plan.diagnostic))
               throw new HttpError(409,MATLESS_PROTOCOL_PENDING);
-            const makeJob=saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
+            const makeJob=artworkTrial||saved.plan.diagnostic===WIDE_POP_OUT_PROFILE.diagnostic?makeWidePopOutJob:makePopOutSpecimenJob;
             const order=savedPopOutOrder(JSON.parse(production.batch(batchId).scope));
             const job=makeJob(saved.plan,n,production.popOutBench.device,{order});
             return send(res,202,production.beginNative(batchId,n,request,job));
@@ -463,7 +477,7 @@ export function createStudio(options = {}) {
       if(url.pathname==='/api/print-official'&&req.method==='GET')return send(res,200,await printing.search(Object.fromEntries(url.searchParams)));
       if(parts[0]==='print-tray-assets'&&parts.length===3&&req.method==='GET')return file(res,printing.asset(parts[1],parts[2]));
       if(parts[0]==='api'&&parts[1]==='print'&&['preview','pdf','history','cut-validation'].includes(parts[2])&&req.method==='POST'){
-        const settings=await body(req),resolved=printing.entries(settings);
+        const settings=selectArtworkFronts(await body(req)),resolved=printing.entries(settings);
         if(parts[2]==='cut-validation'){
           requireLocalProduction(req,url.origin,publicMode);
           return send(res,201,saveCutValidation(settings,resolved));
@@ -586,7 +600,7 @@ export function createStudio(options = {}) {
         if(action==='cancel-generation' && req.method==='POST'){await body(req);return send(res,200,queue.cancelDeck(deckId));}
         if(action==='resolve' && req.method==='POST'){const data=await body(req);return send(res,200,await metadata.resolve(deckId,data.force===true));}
         if(['print-preview','print.pdf','print-history','cut-validation'].includes(action) && req.method==='POST'){
-          const settings=await body(req),resolved=printEntries(store,deck,settings);
+          const settings=selectArtworkFronts(await body(req)),resolved=printEntries(store,deck,settings);
           if(action==='cut-validation'){
             requireLocalProduction(req,url.origin,publicMode);
             return send(res,201,saveCutValidation(settings,resolved));

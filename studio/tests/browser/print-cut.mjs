@@ -49,7 +49,13 @@ try{
   await mode.selectOption('cut');
   await page.getByText('physical calibration required',{exact:false}).waitFor();
   assert.equal(await page.getByText('Advanced Settings — Optional',{exact:true}).locator('..').getAttribute('open'),null);
-  assert.equal(await page.locator('[name=cut_layout] option').count(),6);
+  assert.equal(await page.locator('[name=cut_layout] option').count(),7);
+  await page.locator('[name=cut_layout]').selectOption('artwork');
+  await page.getByRole('button',{name:'Prepare final artwork preview'}).click();
+  const artwork=page.getByRole('link',{name:'Preview final artwork PDF'});
+  await artwork.waitFor();
+  assert.equal((await page.request.get(host+await artwork.getAttribute('href'))).headers()['content-type'],'application/pdf');
+  await page.getByText(/Competing artwork splits the available gaps/).waitFor();
   await page.locator('[name=cut_layout]').selectOption('9');
   await page.getByText('Showing an alternative with 8.',{exact:false}).waitFor();
   assert.equal(await page.locator('#print-form [type=submit]').isDisabled(),true);

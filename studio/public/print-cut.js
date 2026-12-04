@@ -23,11 +23,17 @@ export function cutOptions(){
     <div class="cut-everyday">
       ${select('cut_layout','Cards per sheet',[
         ['auto','Automatic — Maximum possible'],['6','6 cards per sheet'],['7','7 cards per sheet'],
-        ['8','8 cards per sheet'],['9','9 cards per sheet'],['custom','Custom Layout']])}
+        ['8','8 cards per sheet'],['9','9 cards per sheet'],['custom','Custom Layout'],['artwork','Seven-card matless artwork trial']])}
       ${select('cut_sides','Printing sides',[['fronts','Single-sided'],['duplex','Double-sided']])}
       <label>Production profile<select data-cut-profiles><option value="">Epson ET-2900 · Portrait 4 · Koala glossy</option></select></label>
       <p class="cut-readiness" role="status"><span data-cut-printer-live>Printer status hasn’t been checked.</span><br><span data-cut-readiness>Cutter readiness hasn’t been checked.</span></p>
       <p data-cut-settings-links hidden><a href="#settings">Settings</a> · <a href="#calibration">Calibration Center</a></p>
+    </div>
+    <div data-artwork-trial hidden>
+      <p>One front-only Letter sheet. Uses the fixed seven-card reverse-order matless layout.</p>
+      ${select('cut_artwork_method','Artwork compensation',[
+        ['auto','Automatic (recommended)'],['edge','Extend edge pixels'],['mirror','Mirror edge pixels'],['off','Original bleed']])}
+      <label class="checkbox-label"><input type="checkbox" name="cut_artwork_enlarge"> Slightly enlarge artwork (crops up to 0.75 mm at the short edges)</label>
     </div>
     <details class="cut-setup" data-cut-setup><summary>Set up printer and cutter</summary>
       <div data-cut-step-panel="0">
@@ -265,6 +271,9 @@ export function syncCutForm(form){
   form.querySelector('[data-cut-duplex-proof]').hidden=!duplex;
   form.elements.cut_duplex_proof.disabled=!duplex;
   form.querySelector('[data-native-tool]').hidden=!form.elements.cut_native.checked;
+  const artwork=form.elements.cut_layout.value==='artwork';
+  form.querySelector('[data-artwork-trial]').hidden=!artwork;
+  for(const name of ['cut_artwork_method','cut_artwork_enlarge'])form.elements[name].disabled=!cut||!artwork;
 }
 
 function savable(control){
@@ -333,6 +342,10 @@ export function collectCutSettings(form,values){
   values.cut_landscape=form.elements.cut_landscape.checked;
   values.cut_calibration=form.elements.cut_calibration.checked;
   values.cut_native=form.elements.cut_native.checked;
+  if(form.elements.cut_layout.value==='artwork'){
+    values.cut_artwork_trial=true;
+    values.cut_artwork_enlarge=form.elements.cut_artwork_enlarge.checked;
+  }
   values.cut_duplex_proof=!form.elements.cut_duplex_proof.disabled&&form.elements.cut_duplex_proof.checked;
   if(values.cut_positions?.trim())values.cut_placements=values.cut_positions.trim().split(/\r?\n/).map(line=>{
     const values=line.split(',').map(part=>part.trim());
@@ -385,7 +398,7 @@ export function renderCutPreview(form,p,preview,requested,request){
   }
   const button=form.querySelector('button[type=submit]');
   button.disabled=!state.request||p.unavailable||(!p.count&&!p.pages.some(page=>page.proof));
-  button.textContent=p.validation?'Start Print & Cut':'Prepare trial sheets';
+  button.textContent=p.artwork_trial?'Prepare final artwork preview':p.validation?'Start Print & Cut':'Prepare trial sheets';
   preview.classList.add('cut-preview-pane');
   const pages=p.selected_pages??p.pages.map(page=>page.number);
   const number=pages.includes(requested??state.page)?requested??state.page:pages[0];
@@ -411,7 +424,8 @@ export function renderCutPreview(form,p,preview,requested,request){
   const action=(command,label)=>`<button type="button" class="text-button" data-cut-preview-action="${command}">${label}</button>`;
   const zoomClass=['fit','zoom-1','zoom-2'][state.zoom];
   preview.innerHTML=`<div class="cut-preview-head">
-    <div><h3>Sheet preview</h3><p class="cut-preview-status" data-cut-preview-status role="status">${status}</p></div>
+    <div><h3>${p.artwork_trial?'Sheet layout':'Sheet preview'}</h3><p class="cut-preview-status" data-cut-preview-status role="status">${status}</p>
+      ${p.artwork_trial?'<p>Prepare the sheet to see the compensated artwork in the exact PDF that will print.</p>':''}</div>
     <div class="cut-preview-tools">${action('out','− Zoom out')}${action('fit','Fit to page')}${action('in','+ Zoom in')}${action('expand',state.expanded?'Close enlarged view':'Enlarge')}</div>
   </div>
   ${p.unavailable?`<button type="button" class="button" data-cut-preview-action="alternative">Use ${p.capacity} cards</button>`:''}
@@ -467,13 +481,15 @@ export async function openCutBatch(form,api,id,scroll=false){
   const area=form.querySelector('[data-cut-batch]');
   area.closest('details').open=true;
   const focusSheet=batch.sheets.find(s=>!['completed-operator','skipped'].includes(s.state))?.number;
-  const widePopOut=batch.calibrationKind==='popout-wide-sheet';
+  const widePopOut=batch.artworkTrial||batch.calibrationKind==='popout-wide-sheet';
   const speed2Trial=batch.popOutOrder==='top-row-speed2';
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     ${speed2Trial?'<p>Experimental speed 2. Cut order 7 → 6 → 5 → 4 → 1 → 2 → 3.</p>':
       batch.reversePopOut?'<p>Reverse-order trial. Cards cut in order 7 through 1.</p>':''}
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
-    · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">Open print files</a></p>
+    · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">${batch.artworkTrial?'Preview final artwork PDF':'Open print files'}</a></p>
+    ${batch.artwork?.warnings?.map(warning=>`<p>${escape(warning)}</p>`).join('')??''}
+    ${batch.artworkTrial?'<p>For an immediate stop during motion, briefly press Power on the Portrait 4. The app’s Stop button stops sending commands.</p>':''}
     <p>${batch.popOutSpecimen?'Print at Actual Size. Load the Koala Letter specimen without a mat, registration square upper left and right roller at Letter.':
       batch.matless?'Print at Actual Size. Use Sheet diagnostics to check the saved paths before hardware qualification.':'Print at Actual Size. Load the matching sheet with the square registration mark at the upper left of the mat.'}</p>
     ${batch.popOutSpecimen&&!batch.popOutBench?'<p>Authorize the unloaded cutter in Settings before running this specimen.</p>':''}
@@ -735,11 +751,11 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
           const instruction=body.mode==='scan'?'Remove the blade before the first registration-only bench check.':
             'Verify the fitted blade and saved tool settings. If this saved sheet uses manual depth, confirm you set it on the blade.';
           const popOut=button.dataset.popout==='1';
-          const setup=popOut?(body.mode==='scan'?'Remove the blade for registration only.':
+          const setup=popOut?(body.mode==='scan'?'Registration only. No cut is sent.':
             `Fit the AutoBlade in slot 1. The cutter will re-scan and use depth 5, force 20, speed ${button.dataset.popoutSpeed==='2'?2:3} and one pass.`) :instruction;
           if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded ${popOut?'without a mat, with its black square upper left and the right pinch roller at Letter':'and oriented on the mat'}. Clear the travel area. ${setup}`))return;
           if(button.dataset.widePopout==='1'&&body.mode==='trial'){
-            if(!window.confirm('Confirm every printed cut outline clears both pinch rollers and remains within the cutting channel. Check the sheet is flat and has a clear feed path at the front and rear.'))return;
+            if(!window.confirm('Confirm the card positions clear both pinch rollers and remain within the cutting channel. Check the sheet is flat and has a clear feed path at the front and rear.'))return;
             body.wideClearance=true;
           }
           body.matlessSetup=popOut;

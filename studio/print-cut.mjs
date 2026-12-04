@@ -370,7 +370,8 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false,order=revers
   const profile=widePopOutProfile(order);
   const sheet=plan.sheets[0],page=plan.pages[0],reg=plan.settings.registration;
   const count=sheet?.sheet_trims?.length;
-  if(!isMatless(plan)||plan.diagnostic!==profile.diagnostic||!plan.settings.pop_out_wide||
+  const artwork=plan.artwork_trial===true;
+  if(!isMatless(plan)||(artwork?order!=='reverse'||Boolean(plan.diagnostic):plan.diagnostic!==profile.diagnostic)||!plan.settings.pop_out_wide||
     plan.paper!=='Letter'||plan.landscape||plan.face_mode!=='fronts'||plan.width!==215.9||plan.height!==279.4||
     plan.card_width!==63||plan.card_height!==88||plan.radius!==2.5||plan.bleed!==.5||plan.gap!==1||
     plan.capacity!==profile.slots.length||plan.sheets.length!==1||plan.pages.length!==1||number!==1||
@@ -388,9 +389,15 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false,order=revers
     fingerprint(sheet.paths)!==fingerprint(trims.map(trim=>roundedPath(trim,2.5))))
     throw Error('The printed and cut paths must match the approved test positions.');
   const ordered=profile.sequence?profile.sequence.map(number=>trims[number-1]):trims;
-  return {device,firmware:profile.firmware,protocol:profile.id,profile:profile.id,
+  const job={device,firmware:profile.firmware,protocol:profile.id,profile:profile.id,
     media_handling:MATLESS_POP_OUT,signature:plan.signature,tool:profile.tool,
     paths:ordered.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
+  if(artwork){
+    const hash=createHash('sha256').update(Buffer.concat(compilePopOutPaths(job.paths,profile))).digest('hex');
+    if(hash!=='fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c')
+      throw Error('The artwork sheet must reproduce the historical reverse-order cut exactly.');
+  }
+  return job;
 }
 
 function findLayout(base,input,selection,target,records,allowAlternative){
@@ -440,6 +447,15 @@ function findLayout(base,input,selection,target,records,allowAlternative){
 }
 
 export function planCut(input,entries,records=[],{allowAlternative=false,popOutSpecimen=false,popOutWide=false}={}){
+  const artwork=input.cut_artwork_trial===true&&!popOutSpecimen&&!popOutWide;
+  if(artwork){
+    input={...input,paper:'Letter',cut_media_handling:MATLESS_POP_OUT,cut_preset:'authentic',cut_radius:2.5,
+      cut_bleed:.5,cut_gap:1,cut_landscape:false,face_mode:'fronts',cut_layout:'custom',cut_capacity:7,
+      cut_placements:WIDE_POP_OUT_PROFILE.slots,cut_orientation:'mixed',cut_registration:'manual',
+      cut_inset:10,cut_arm:10,cut_stroke:.5,cut_duplex_proof:false,cut_calibration:false,
+      cut_native:false,page_range:'',packaging:'per_page'};
+    popOutWide=true;
+  }
   const base=settingsOf(input);
   if(popOutSpecimen){
     if(!isMatless(base)||base.paper!=='Letter'||base.landscape||base.face_mode!=='fronts')
@@ -455,6 +471,11 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const selection=choice(String(input.cut_layout??'auto'),['auto','6','7','8','9','custom'],'layout');
   const packaging=choice(input.packaging??'combined',['combined','per_page'],'download format');
   const count=printCount(entries,base),limit=base.face_mode==='separate'?2000:1000;
+  if(artwork&&count!==7)throw Error('Select exactly seven card fronts for the supervised artwork sheet.');
+  const compensation=artwork?{
+    method:choice(input.cut_artwork_method??'auto',['auto','edge','mirror','off'],'artwork compensation'),
+    enlarge:input.cut_artwork_enlarge===true,
+  }:null;
   if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
   const target=selection==='custom'?number(input.cut_capacity??6,1,MAX_SLOTS,'Custom capacity'):Number(selection);
   if(selection==='custom'&&!Number.isInteger(Number(input.cut_capacity??6)))throw Error('Enter a whole number for custom capacity.');
@@ -515,7 +536,8 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
     slots:null;
   const layoutProfile=REGISTRATION_PROFILES.find(p=>p.inset===c.inset&&p.arm===c.arm&&p.stroke===c.stroke);
   const nativeProfile=portraitRegistration(g.registration,c.paper);
-  return {schema:SCHEMA,mode:'cut',settings,selection,signature,validation:g.proof?null:validation,stale,capacity,custom_placements,
+  return {schema:SCHEMA,mode:'cut',settings,selection,signature:artwork?fingerprint({signature,compensation}):signature,
+    ...(artwork?{artwork_trial:true,compensation}:{}),validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,
     maximum_validated:maximumValidated,registration_profile:popOutWide?'Captured wide Letter marks':
       (g.proof?layoutProfile:nativeProfile)?.name??'Manual marks',
