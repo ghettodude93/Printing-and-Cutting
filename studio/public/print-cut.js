@@ -483,11 +483,13 @@ export async function openCutBatch(form,api,id,scroll=false){
   const focusSheet=batch.sheets.find(s=>!['completed-operator','skipped'].includes(s.state))?.number;
   const widePopOut=batch.artworkTrial||batch.calibrationKind==='popout-wide-sheet';
   const speed2Trial=batch.popOutOrder==='top-row-speed2';
+  const previewUrl=batch.artworkTrial&&batch.pages[0]?.view_url||
+    (batch.pages.length?batch.pages_url:batch.download_url+'?view=1');
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
     ${speed2Trial?'<p>Experimental speed 2. Cut order 7 → 6 → 5 → 4 → 1 → 2 → 3.</p>':
       batch.reversePopOut?'<p>Reverse-order trial. Cards cut in order 7 through 1.</p>':''}
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
-    · <a href="${escape(batch.pages.length?batch.pages_url:batch.download_url+'?view=1')}" target="_blank" rel="noopener">${batch.artworkTrial?'Preview final artwork PDF':'Open print files'}</a></p>
+    · <a href="${escape(previewUrl)}" target="_blank" rel="noopener">${batch.artworkTrial?'Preview final artwork PDF':'Open print files'}</a></p>
     ${batch.artwork?.warnings?.map(warning=>`<p>${escape(warning)}</p>`).join('')??''}
     ${batch.artworkTrial?'<p>For an immediate stop during motion, briefly press Power on the Portrait 4. The app’s Stop button stops sending commands.</p>':''}
     <p>${batch.popOutSpecimen?'Print at Actual Size. Load the Koala Letter specimen without a mat, registration square upper left and right roller at Letter.':
