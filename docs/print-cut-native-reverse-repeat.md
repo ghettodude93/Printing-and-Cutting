@@ -32,6 +32,10 @@ The first four contour blocks and moves **through the end of card 4** are identi
 
 Keep the current development branch and failed trial evidence. Run the detached historical source with the original hashed helper and the original bundled Node binary against an isolated copy of the historical bench library. Reuse the exact historical exported PDF page. Prepare a fresh reverse-order attempt requiring the same device, loading confirmation, successful registration-only operation and separate cut authorization as before. At the first unexpected sheet lift, buckle or shift, tap **Power** promptly and report the last card or motion seen. If it finishes, check whether all seven cards stayed attached, unload once idle and scan the intact sheet before releasing cards. Record retention and feed behaviour separately from alignment. Keep this repeat supervised.
 
+### Observed repeat result
+
+The restored speed-3 reverse-order build registered successfully and returned to ready about 124 seconds after entering the cut stage on December 3, 2026. The operator reported all seven cards intact and visible cut-to-print discrepancies similar to the earlier trial. The repeat reproduced mechanical retention. No quantitative displacement measurement or new alignment qualification follows from this observation. The queue remains at physical inspection.
+
 ## Deferred alternatives
 
 - **Artwork bleed.** Local deterministic black-border extension, edge-pixel extension, mirroring or optional artwork enlargement could hide small print-to-cut residuals while keeping trim at 63 × 88 mm. Bound the extension by each card’s available waste and registration exclusions. Where two bleed regions compete, divide the waste deterministically and use a shared fill only when the artwork edges are compatible. Bleed cannot correct physical dimensions or prevent a jam.
