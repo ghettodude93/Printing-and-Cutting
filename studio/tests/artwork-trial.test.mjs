@@ -8,6 +8,7 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createStudio} from '../server.mjs';
 import {makeWidePopOutJob,planCut} from '../print-cut.mjs';
+import {PortraitProtocol} from '../portrait4.mjs';
 import {compilePopOutPaths,REVERSE_POP_OUT_PROFILE} from '../portrait4-popout.mjs';
 
 const settings={production_mode:'cut',cut_artwork_trial:true,download_mode:'link'};
@@ -29,6 +30,34 @@ test('artwork settings cannot change the historical cutting stream, density, or 
     assert.throws(()=>makeWidePopOutJob(plan,1,device,{order:'reverse'}),/match the approved/);
   }
   assert.throws(()=>planCut(settings,[{name:'Card',quantity:6}]),/exactly seven/);
+});
+
+test('reverse artwork job reproduces the complete historical command stream offline',async()=>{
+  const job=makeWidePopOutJob(planCut(settings,[{name:'Card',quantity:7}]),1,device,{order:'reverse'});
+  const draw=compilePopOutPaths(job.paths,REVERSE_POP_OUT_PROFILE);
+  const enq=Buffer.from([27,5]), tool=Buffer.from([27,21]);
+  const reply=text=>Buffer.from(text+'\x03','ascii'), writes=[];
+  let pending, scanning=false, acknowledged=false, moved=false, packets=0;
+  const protocol=new PortraitProtocol({
+    async write(bytes){
+      writes.push(bytes);
+      if(bytes.equals(reply('FG')))pending=reply('Portrait 4 V1.05    ');
+      else if(bytes.equals(tool))pending=reply(' 2, 0');
+      else if(bytes.includes(Buffer.from('TB123')))scanning=true;
+      else if(bytes.equals(enq)){
+        if(scanning&&!acknowledged){acknowledged=true;pending=Buffer.concat([reply('    0'),reply('0')]);}
+        else if(packets===draw.length&&!moved){moved=true;pending=reply('1');}
+        else pending=reply('0');
+      }else if(draw[packets]?.equals(bytes))packets++;
+    },
+    async read(){const bytes=pending;pending=undefined;return bytes;},
+  },new AbortController().signal,{pollMs:1});
+  assert.equal(await protocol.registerPopOut(job),true);
+  assert.deepEqual(await protocol.cutPopOut(job),{observed:true});
+  assert.equal(packets,draw.length);
+  const deterministic=writes.filter(bytes=>!bytes.equals(enq)&&!bytes.equals(tool));
+  assert.equal(createHash('sha256').update(Buffer.concat(deterministic)).digest('hex'),
+    'bd6fbe929415636563534eec9c926d1a2b65fb59babe44101b0ba4fa63db2ab1');
 });
 
 test('imported artwork renders, previews, queues to Epson and cuts only through the supervised reverse gate',async()=>{

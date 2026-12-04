@@ -78,6 +78,7 @@ try{
   assert.equal(aligned,true);
   if(process.env.CARD_STUDIO_SCREENSHOT)await page.screenshot({path:process.env.CARD_STUDIO_SCREENSHOT});
   await page.locator('#print-form [type=submit]').click();
+  await artwork.waitFor({state:'hidden'});
   await page.getByText('Sheet 1',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Confirm printed',exact:true}).first().click();
   await page.getByRole('button',{name:'Confirm loaded and oriented',exact:true}).first().click();
