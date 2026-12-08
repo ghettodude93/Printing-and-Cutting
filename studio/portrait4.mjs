@@ -331,10 +331,11 @@ export class PortraitProtocol{
     if(await this.status()!=='ready')throw Error('Portrait 4 is not ready for the registered Pop Out job.');
     await this.#write(queryTool);
     if(await this.#reply(this.replyMs)!==' 2, 0')throw Error('The cutter did not report an AutoBlade in the first carriage.');
-    await this.#write(frame('\\0,0',`Z${profile.bounds}`,'FX20,TJ0'));
+    const force=`FX${profile.tool.force}`;
+    await this.#write(frame('\\0,0',`Z${profile.bounds}`,force+',TJ0'));
     const speed=`!${profile.tool.speed}`;
-    await this.#write(frame(speed,'FC0','FE0,0','FF1,0,0','FF1,1,0','FX20,TJ3'));
-    await this.#write(frame(speed,'FC18','TF5,1'));
+    await this.#write(frame(speed,'FC0','FE0,0','FF1,0,0','FF1,1,0',force+',TJ3'));
+    await this.#write(frame(speed,'FC18',`TF${profile.tool.depth},1`));
     await this.waitReady();
     for(const packet of packets)await this.#write(packet);
     if(!await this.waitReady(true,profile.slots?this.widePopOutMoveMs:this.popOutMoveMs))return {observed:false};

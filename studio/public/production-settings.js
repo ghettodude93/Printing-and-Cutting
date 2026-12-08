@@ -122,6 +122,11 @@ export class ProductionSettingsPage {
         ${control('capacity','Cards per sheet',[['auto','Automatic'],['6','Six'],['7','Seven'],['8','Eight'],['9','Nine'],['custom','Custom layout']],s.capacity)}
         ${control('sides','Printing sides',[['fronts','Single-sided'],['duplex','Double-sided']],s.sides)}
         <button class="button primary" data-config-action="general-save">Save defaults</button>
+        ${['koala-260','koala-matless'].includes(s.productionMaterial)?`<details><summary>Advanced artwork settings</summary>
+          ${input('artworkBleed','Artwork bleed per edge · mm',s.artworkBleed?.[s.productionMaterial]??(s.productionMaterial==='koala-260'?0.5:''),'type="number" min="0" max="3" step="0.1" placeholder="Material default"')}
+          <button class="button" data-config-action="bleed-save">Save bleed</button>
+          <button class="text-button" data-config-action="bleed-reset">Restore material default</button>
+        </details>`:''}
       </section></div></section>`;
   }
   renderCalibration(){
@@ -232,6 +237,13 @@ export class ProductionSettingsPage {
         const data=await settingsApi(this.api,'diagnostics'),blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
         const url=URL.createObjectURL(blob),link=document.createElement('a');
         link.href=url;link.download='Card-Studio-hardware-diagnostics.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }else if(action==='bleed-save'||action==='bleed-reset'){
+        const field=this.element.querySelector('[name=artworkBleed]');
+        if(action==='bleed-save'&&!field.reportValidity())return;
+        const artworkBleed=action==='bleed-reset'||field.value===''?null:Number(field.value);
+        this.settings=await settingsApi(this.api,'preferences-save',{revision:s.revision,
+          artworkBleedMaterial:s.productionMaterial,artworkBleed});
+        this.render();this.toast('Artwork bleed saved for new jobs.');
       }else if(action==='profile-save'||action==='profile-copy'||action==='general-save'){
         let request={revision:s.revision};
         if(action==='general-save')for(const field of ['productionMode','productionMaterial','calibrationMaterial','capacity','sides'])request[field]=value(field);

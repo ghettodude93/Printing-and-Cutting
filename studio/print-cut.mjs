@@ -3,7 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
+import {KOALA_260_ORDER,POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -377,13 +377,20 @@ const reverseArtworkHashes=[
   'fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c',
 ];
 
+const koala260Hashes=["9e823b6c4fc8d3a4ee21d1c3fa548b7032771ab21d07c8e4ee7f5b734738ceb1","ecdbbe9ca1b06a1cdd5247974e9bda3aac010675af888cc4148b44f1a781dedf","900eeff6aefc61b2b4b6ca868b6472beeb426eba494a250c8335bfca17042872","ff8ecdec52076ff22c05df1757c6cdfd355ad9fdd35af360db81ef073ec81f3a","b92a68c49e7cbb7be5c84619e54d9c3347d3d69340a4ae5f4220b2af20606f39","2a823e3e0a83b39777a9cf39812bcb71c12e4c302fc07e444edae97490127162","092ec98372fc10b916a7547cbfcff347e0dcc7e1b1fff24848fa31be878a6561"];
+
+export function artworkOrder(plan){
+  return plan.artwork_production&&plan.material_profile?.id==='koala-260'&&plan.material_profile.revision===1
+    ?KOALA_260_ORDER:'reverse';
+}
+
 export function makeWidePopOutJob(plan,number,device,{reverse=false,order=reverse?'reverse':'forward'}={}){
   const profile=widePopOutProfile(order);
   const sheet=plan.sheets[number-1],page=plan.pages[number-1],reg=plan.settings.registration;
   const count=sheet?.sheet_trims?.length,artwork=plan.artwork_trial===true;
   const production=artwork&&plan.artwork_production===true;
   const expected=production?Math.min(profile.slots.length,plan.count-(number-1)*profile.slots.length):plan.count;
-  if(!isMatless(plan)||(artwork?order!=='reverse'||Boolean(plan.diagnostic):plan.diagnostic!==profile.diagnostic)||!plan.settings.pop_out_wide||
+  if(!isMatless(plan)||(artwork?order!==artworkOrder(plan)||Boolean(plan.diagnostic):plan.diagnostic!==profile.diagnostic)||!plan.settings.pop_out_wide||
     plan.paper!=='Letter'||plan.landscape||plan.face_mode!=='fronts'||plan.width!==215.9||plan.height!==279.4||
     plan.card_width!==63||plan.card_height!==88||plan.radius!==2.5||plan.bleed!==.5||plan.gap!==1||
     plan.capacity!==profile.slots.length||plan.sheets.length!==plan.pages.length||
@@ -407,7 +414,7 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false,order=revers
     paths:ordered.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
   if(artwork){
     const hash=createHash('sha256').update(Buffer.concat(compilePopOutPaths(job.paths,profile))).digest('hex');
-    if(hash!==reverseArtworkHashes[count-1])
+    if(hash!==(order===KOALA_260_ORDER?koala260Hashes:reverseArtworkHashes)[count-1])
       throw Error('The artwork sheet must reproduce the historical reverse-order cut exactly.');
   }
   return job;
@@ -487,8 +494,13 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const count=printCount(entries,base),limit=base.face_mode==='separate'?2000:1000;
   if(artwork&&!artworkProduction&&count!==7)throw Error('Select exactly seven card fronts for the supervised artwork sheet.');
   if(artworkProduction&&!count)throw Error('Add at least one card front to prepare a Print & Cut job.');
+  const materialId=artworkProduction&&['koala-260','koala-matless'].includes(input.artwork_material)?input.artwork_material:null;
+  const bleed=input.artwork_bleed_mm??(materialId==='koala-260'?.5:null);
+  if(materialId&&bleed!==null&&(!Number.isFinite(bleed)||bleed<0||bleed>3||Math.round(bleed*10)!==bleed*10))
+    throw Error('Choose artwork bleed from 0 to 3 mm in 0.1 mm increments.');
   const compensation=artwork?{
     method:artworkProduction?'auto':choice(input.cut_artwork_method??'auto',['auto','edge','mirror','off'],'artwork compensation'),
+    ...(materialId&&bleed!==null?{bleed_mm:bleed}:{}),
     enlarge:!artworkProduction&&input.cut_artwork_enlarge===true,
   }:null;
   if(!Number.isInteger(count)||count<0||count>limit)throw Error(`Print up to ${limit} card faces per batch.`);
@@ -552,6 +564,7 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const layoutProfile=REGISTRATION_PROFILES.find(p=>p.inset===c.inset&&p.arm===c.arm&&p.stroke===c.stroke);
   const nativeProfile=portraitRegistration(g.registration,c.paper);
   return {schema:SCHEMA,mode:'cut',settings,selection,signature:artwork?fingerprint({signature,compensation}):signature,
+    ...(materialId?{material_profile:{id:materialId,revision:1}}:{}),
     ...(artwork?{artwork_trial:true,compensation}:{}),...(artworkProduction?{artwork_production:true}:{}),
     validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,

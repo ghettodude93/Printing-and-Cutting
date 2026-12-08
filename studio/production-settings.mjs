@@ -11,12 +11,16 @@ const material=(name,depth,force,quality,color)=>({
 const factory=()=>({
   version:1,revision:0,productionMode:'standard',capacity:'auto',sides:'fronts',units:'mm',
   queue:'',printerDriver:'',printerConfirmed:false,cutter:null,
-  productionMaterial:'koala-glossy',calibrationMaterial:'plain-paper',imported:false,
+  materialMigration:1,artworkBleed:{},productionMaterial:'koala-260',calibrationMaterial:'plain-paper',imported:false,
   materials:{
     'koala-glossy':material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
+    'koala-260':{
+      ...material('Koala 260 GSM - Single-sided glossy',5,12,'high','color'),
+      cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat'
+    },
     'koala-matless':{
       ...material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
-      name:'Koala glossy · Matless Pop Out proofs',cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat'
+      name:'Koala 300 GSM - Double-sided glossy',cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat'
     },
     'plain-paper':material('Ordinary printer paper',2,10,'standard','grayscale')
   }
@@ -69,13 +73,17 @@ export class ProductionSettings{
       if(!/^[a-z0-9-]{1,45}$/.test(id)||!label(profile?.name,80))continue;
       Object.defineProperty(base.materials,id,{value:cleanProfile(profile,base.materials[id]),enumerable:true,writable:true});
     }
-    return {...base,revision:data.revision,productionMode:enumOf(data.productionMode,['standard','cut'],'standard'),
+    const upgraded=data.materialMigration===1;
+    base.materials['koala-matless'].name='Koala 300 GSM - Double-sided glossy';
+    const selected={...base,revision:data.revision,productionMode:enumOf(data.productionMode,['standard','cut'],'standard'),
       capacity:enumOf(data.capacity,['auto','6','7','8','9','custom'],'auto'),
       sides:enumOf(data.sides,['fronts','duplex'],'fronts'),units:enumOf(data.units,['mm','in'],'mm'),
       queue:label(data.queue),printerDriver:label(data.printerDriver),printerConfirmed:data.printerConfirmed===true,
       cutter:validCutter(data.cutter),imported:data.imported===true,
-      productionMaterial:Object.hasOwn(base.materials,data.productionMaterial)?data.productionMaterial:base.productionMaterial,
+      artworkBleed:upgraded?(data.artworkBleed??{}):{},
+      productionMaterial:upgraded&&Object.hasOwn(base.materials,data.productionMaterial)?data.productionMaterial:base.productionMaterial,
       calibrationMaterial:Object.hasOwn(base.materials,data.calibrationMaterial)?data.calibrationMaterial:base.calibrationMaterial};
+    return upgraded?selected:this.write(selected,selected);
   }
   write(edited,current=this.read()){
     if(current.unreadable)throw Error('Saved production settings could not be read. Restore the library backup before changing these settings.');
@@ -91,6 +99,16 @@ export class ProductionSettings{
       if(values.includes(request[field]))next[field]=request[field];
     }
     for(const field of ['productionMaterial','calibrationMaterial'])if(Object.hasOwn(next.materials,request[field]))next[field]=request[field];
+    if(Object.hasOwn(request,'artworkBleed')){
+      const material=request.artworkBleedMaterial;
+      const bleed=request.artworkBleed;
+      if(!['koala-260','koala-matless'].includes(material)||
+        (bleed!==null&&(!Number.isFinite(bleed)||bleed<0||bleed>3||Math.round(bleed*10)!==bleed*10)))
+        throw Error('Choose 0 to 3 mm of artwork bleed in 0.1 mm increments.');
+      next.artworkBleed={...next.artworkBleed};
+      if(bleed===null)delete next.artworkBleed[material];
+      else next.artworkBleed[material]=bleed;
+    }
     if(request.profile&&typeof request.profile==='object'){
       const selection=Object.hasOwn(next.materials,request.profile.id)?request.profile.id:randomUUID();
       if(!Object.hasOwn(next.materials,selection)&&Object.keys(next.materials).length>=50)throw Error('The library supports up to 50 material profiles.');
@@ -152,7 +170,6 @@ export class ProductionSettings{
       if(!name||!entry.settings||Object.values(next.materials).some(profile=>profile.name===name))continue;
       const id=randomUUID();
       next.materials[id]=cleanProfile({...entry.settings,name});
-      if(!current.revision&&request.active===name)next.productionMaterial=id;
     }
     return this.write(next,current);
   }

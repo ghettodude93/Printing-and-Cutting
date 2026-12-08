@@ -17,7 +17,7 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob,makeWidePopOutJob} from './print-cut.mjs';
+import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob,makeWidePopOutJob,artworkOrder} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
@@ -141,7 +141,7 @@ export function createStudio(options = {}) {
   }
   function savedArtworkTrial(batchId,plan){
     const scope=JSON.parse(production.batch(batchId).scope);
-    return plan.artwork_trial===true&&scope.artworkTrial===true&&scope.popOutOrder==='reverse';
+    return plan.artwork_trial===true&&scope.artworkTrial===true&&scope.popOutOrder===artworkOrder(plan);
   }
   function savedArtworkProduction(batchId,plan){
     return plan.artwork_production===true&&savedArtworkTrial(batchId,plan)&&
@@ -220,7 +220,7 @@ export function createStudio(options = {}) {
         saved.input_fingerprint=sourceFingerprint;saved.artifact_hash=await artifactHash(output);
         if(plan.artwork_trial)saved.artwork=render.artwork;
         fs.writeFileSync(temporary,JSON.stringify(saved));fs.renameSync(temporary,input);
-        const scope=plan.artwork_trial?{...resolved.print_scope,artworkTrial:true,popOutOrder:'reverse',
+        const scope=plan.artwork_trial?{...resolved.print_scope,artworkTrial:true,popOutOrder:artworkOrder(plan),
           ...(plan.artwork_production?{artworkProduction:true}:{})}:resolved.print_scope;
         production.register(exportId,label,scope,plan,saved.artifact_hash,saved.pages??null);
       }else{
@@ -460,7 +460,7 @@ export function createStudio(options = {}) {
             /ET[- ]?2900/i.test(preferencesNow.queue+' '+preferencesNow.printerDriver)){
             let driver;
             try{driver=JSON.parse(saved.plan.profile.printer_settings);}catch{/* Use the PDF if there is no captured preset. */}
-            const preset=preferencesNow.materials['koala-matless']?.driverPreset;
+            const preset=(saved.plan.material_profile&&driver?.[7])||preferencesNow.materials['koala-matless']?.driverPreset;
             if(Array.isArray(driver)&&driver[0]===preferencesNow.printerDriver&&preset&&
               (driver[7]===preset||artworkProduction&&!driver[7]))
               artworkPrinter=preferencesNow.queue;
@@ -488,7 +488,7 @@ export function createStudio(options = {}) {
           if(spool.active)throw new HttpError(409,'Wait for the current print submission before cutting.');
           if(devices.length!==1||devices[0].id!==production.popOutBench.device)
             throw new HttpError(409,'The authorized Portrait 4 is disconnected. Reconnect it and check the empty cutter.');
-          const job=makeWidePopOutJob(saved.plan,number,production.popOutBench.device,{order:'reverse'});
+          const job=makeWidePopOutJob(saved.plan,number,production.popOutBench.device,{order:artworkOrder(saved.plan)});
           const submitted=frontPrintStatus(batchId,production.sheet(batchId,number))==='submitted';
           return send(res,202,production.startArtwork(batchId,number,request,job,{submitted}));
         }

@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,isArtworkOrder,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -120,7 +120,7 @@ export class Production{
   listArtwork(){
     return this.store.all(`SELECT b.id,b.label,b.created_at,s.state FROM cut_batches b
       JOIN cut_sheets s ON s.batch_id=b.id AND s.number=1
-      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder')='reverse'
+      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder') IN ('reverse','reverse-depth5-force12-left-top-bridge4')
       ORDER BY b.created_at DESC,b.id DESC LIMIT 30`);
   }
 
@@ -274,7 +274,7 @@ export class Production{
         throw Error('The native cut order must match the saved calibration attempt.');
     }
     const trusted=this.preferences?.read().cutter;
-    if(artworkRun&&(popOut!==REVERSE_POP_OUT_PROFILE||mode!=='trial'))
+    if(artworkRun&&(!isArtworkOrder(savedPopOutOrder(JSON.parse(this.batch(id).scope)))||mode!=='trial'))
       throw Error('Use the saved reverse-order artwork profile.');
     if(popOut&&(mode==='cut'||!['scan','trial'].includes(mode)||matlessSetup!==true||
       this.popOutBench?.device!==job.device||this.popOutBench?.firmware!==job.firmware||
@@ -383,7 +383,7 @@ export class Production{
         throw Error('This artwork sheet is no longer awaiting inspection.');
       const job=this.store.get(`SELECT id FROM cut_native_jobs WHERE batch_id=? AND number=? AND mode='trial'
         AND protocol=? AND status='await-inspection' AND path_count BETWEEN 1 AND 7 ORDER BY id DESC LIMIT 1`,
-      id,n,REVERSE_POP_OUT_PROFILE.id);
+      id,n,widePopOutProfile(savedPopOutOrder(JSON.parse(this.batch(id).scope))).id);
       if(!job)throw Error('No completed seven-card cutter run could be verified for this sheet.');
       const accepted=result==='accepted',detail=notes.trim()||
         (accepted?'Operator accepted the artwork result.':'Operator found an issue during artwork inspection.');

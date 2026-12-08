@@ -29,10 +29,13 @@ export async function prepareGuidedSheet(api,{deckId,cardIds,items}={}){
   const printer=epson(preferred)?preferred:detected.find(q=>/^ET-2900 Series\(Network\)$/i.test(q.name))??
     (detected.length===1?detected[0]:{name:'Epson ET-2900',driver:''});
   const preset=saved.queue===printer.name?saved.materials?.['koala-matless']?.driverPreset:null;
+  const material=saved.productionMaterial==='koala-260'?'koala-260':'koala-matless';
   const settings={
     production_mode:'cut',cut_artwork_trial:true,cut_artwork_production:true,
     face_mode:'fronts',quality:'full',download_mode:'link',
-    cut_material:'Koala double-sided glossy inkjet cardstock',cut_printer:printer.name,
+    artwork_material:material,artwork_bleed_mm:saved.artworkBleed?.[material],
+    cut_material:saved.materials?.[material]?.cut_material??'Koala double-sided glossy inkjet cardstock',
+    cut_printer:printer.name,
     cut_printer_settings:JSON.stringify([printer.driver,'Epson Premium Photo Paper Glossy','high','color',false,100,false,preset??null]),
     ...(deckId?{card_ids:cardIds,quantities:true,include_tokens:false}:{items:items.map(({id,quantity})=>({id,quantity}))}),
   };

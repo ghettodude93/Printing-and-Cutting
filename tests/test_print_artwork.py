@@ -71,3 +71,16 @@ class ArtworkTests(unittest.TestCase):
         clips, _, _ = artwork_regions(trims, [None, None], printable, masks)
         self.assertFalse(covers(clips[0], -2.3, 50))
         self.assertFalse(covers(clips[0], 65.25, 50))
+
+    def test_half_mm_material_cap_applies_to_compatible_dark_and_other_edges(self):
+        trims = [(0, 0, 63, 88), (64, 0, 127, 88), (128, 0, 191, 88)]
+        black = (14, 15, 16)
+        clips, _, _ = artwork_regions(trims, [black, black, None], (-4, -4, 195, 94),
+                                     [(-.5, 20, 0, 40)], .5, .5)
+        self.assertTrue(covers(clips[0], 63.49, 40))
+        self.assertFalse(covers(clips[0], 63.51, 40))
+        self.assertTrue(covers(clips[1], 63.51, 40))
+        self.assertFalse(covers(clips[1], 63.49, 40))
+        self.assertTrue(covers(clips[2], 127.51, -.49))
+        self.assertFalse(covers(clips[2], 127.49, -.49))
+        self.assertFalse(covers(clips[0], -.49, 30))

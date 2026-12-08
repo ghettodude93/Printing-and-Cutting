@@ -108,9 +108,9 @@ def split_overlap(a, b, overlap):
     return intersect(overlap, blocked), gap
 
 
-def artwork_regions(trims, colors, printable, exclusions):
+def artwork_regions(trims, colors, printable, exclusions, target=TARGET_MM, black_target=BLACK_TARGET_MM):
     """Return disjoint per-card clips except where compatible dark waste can overlap."""
-    extended = [expand(trim, BLACK_TARGET_MM if color is not None else TARGET_MM)
+    extended = [expand(trim, black_target if color is not None else target)
                 for trim, color in zip(trims, colors)]
     regions, conflicts, limited = [], {}, set()
     for i, own in enumerate(trims):

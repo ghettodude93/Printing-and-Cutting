@@ -46,7 +46,7 @@ export class SpoolJobs {
       const artBounds=(item,index)=>{
         if(!plan.artwork_trial||plan.compensation.method==='off')return item.bleed;
         const {trim}=item,{printable}=plan;
-        const extra=artwork?.methods?.[index]==='black'&&artwork?.black_extension_mm===2.5?2.5:2;
+        const extra=plan.compensation.bleed_mm??(artwork?.methods?.[index]==='black'&&artwork?.black_extension_mm===2.5?2.5:2);
         // Conservative driver check for the complete compensated PDF, including its waste-area ink.
         const x=Math.max(printable.x,trim.x-extra),y=Math.max(printable.y,trim.y-extra);
         return {x,y,w:Math.min(printable.x+printable.w,trim.x+trim.w+extra)-x,
@@ -60,7 +60,7 @@ export class SpoolJobs {
       if(!Object.values(bounds).every(Number.isFinite))throw Error('This page has no printable content.');
       let printerOptions;
       try{printerOptions=JSON.parse(plan.profile.printer_settings);}catch{}
-      const savedPreset=saved.materials['koala-matless']?.driverPreset;
+      const savedPreset=(plan.material_profile&&printerOptions?.[7])||saved.materials['koala-matless']?.driverPreset;
       if(plan.artwork_production&&(!/ET[- ]?2900/i.test(queue.name+' '+queue.driver)||
         printerOptions?.[0]!==queue.driver||!savedPreset||printerOptions[7]&&printerOptions[7]!==savedPreset))
         throw Error('Save the Epson settings for Koala cardstock or open the printable PDF.');

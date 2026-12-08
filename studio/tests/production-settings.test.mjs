@@ -29,13 +29,15 @@ test('production settings restore durable defaults, import browser profiles once
     config=new ProductionSettings(store);
     let state=config.read();
     assert.equal(state.productionMode,'cut');
-    assert.equal(state.materials[state.productionMaterial].cut_native_force,'13');
+    assert.equal(state.productionMaterial,'koala-260');
+    const imported=Object.keys(state.materials).find(id=>state.materials[id].name==='My old stock');
+    assert.equal(state.materials[imported].cut_native_force,'13');
     assert.equal(state.queue,printer.name);
     assert.deepEqual(state.cutter,{id:cutter,firmware,bladeChecked:true});
     assert.equal(config.migrate({mode:'standard'}).productionMode,'cut');
     assert.throws(()=>config.update({revision:0,sides:'duplex'}),/changed/);
-    state=config.update({revision:state.revision,profile:{id:state.productionMaterial,name:'Renamed paper',cut_native_depth:'11'}});
-    assert.equal(state.materials[state.productionMaterial].cut_native_depth,undefined);
+    state=config.update({revision:state.revision,profile:{id:imported,name:'Renamed paper',cut_native_depth:'11'}});
+    assert.equal(state.materials[imported].cut_native_depth,undefined);
     config.trust({device:cutter,firmware:'Portrait 4 V1.06'});
     assert.equal(config.read().cutter.bladeChecked,false);
     store.run("UPDATE settings SET value='invalid' WHERE key='production_preferences'");
@@ -235,4 +237,29 @@ test('empty-library calibration is low-ink, deduplicated and independent of prod
     await post('calibration/archive/'+scale.id);
     assert.equal((await post('calibration/history')).some(a=>a.id===scale.id),false);
   }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('Koala preference upgrade runs once and preserves a deliberate material and bleed choice',()=>{
+  const dir=localDirectory(),store=new Store(dir);
+  try{
+    const config=new ProductionSettings(store);
+    const old={...config.read(),version:1,revision:4,productionMaterial:'koala-matless',
+      queue:printer.name,printerDriver:printer.driver,artworkBleed:{'koala-260':2.5}};
+    delete old.materialMigration;
+    store.run('INSERT INTO settings(key,value) VALUES(?,?)','production_preferences',JSON.stringify(old));
+    const upgraded=config.read();
+    assert.equal(upgraded.revision,5);
+    assert.equal(upgraded.queue,printer.name);
+    assert.equal(upgraded.productionMaterial,'koala-260');
+    assert.deepEqual(upgraded.artworkBleed,{});
+    assert.equal(upgraded.materials['koala-matless'].cut_native_force,'20');
+    assert.equal(upgraded.materials['koala-260'].cut_native_force,'12');
+    config.update({revision:5,productionMaterial:'koala-matless',artworkBleedMaterial:'koala-260',artworkBleed:.8});
+    const reopened=new ProductionSettings(store).read();
+    assert.equal(reopened.productionMaterial,'koala-matless');
+    assert.equal(reopened.artworkBleed['koala-260'],.8);
+    assert.throws(()=>config.update({revision:6,artworkBleedMaterial:'koala-260',artworkBleed:.55}),/increments/);
+    config.update({revision:6,artworkBleedMaterial:'koala-260',artworkBleed:null});
+    assert.deepEqual(config.read().artworkBleed,{});
+  }finally{store.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

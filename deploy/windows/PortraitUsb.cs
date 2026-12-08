@@ -206,7 +206,7 @@ internal static class PortraitUsb
         return (bytes.Length==2 && bytes[0]==27 && bytes[1]==5) ||
             (bytes.Length==3 && bytes[0]==70 && bytes[1]==71 && bytes[2]==3);
     }
-    private enum PopOutOrder { Forward, Reverse, TopRowSpeed2 }
+    private enum PopOutOrder { Forward, Reverse, TopRowSpeed2, ReverseDepth4, ReverseDepth4Force21, ReverseDepth4Force23, ReverseDepth4Force25, ReverseDepth4Force28, ReverseDepth5Force15, ReverseDepth5Force12, ReverseDepth5Force10, ReverseDepth5Force12Bridge3, ReverseDepth5Force12LeftBridge4, ReverseDepth5Force12LeftTopBridge4 }
     private sealed class PopOutBench
     {
         // The original specimen and the seven fixed wide-sheet prefixes are the only approved contours.
@@ -222,6 +222,18 @@ internal static class PortraitUsb
             "9c559b47593fafc318dfe124ccd26e43daf0a50dc6d7f01c9e20ac427676f2c0",
             "fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c"
         };
+        private const int Bridge3Length=3486;
+        private static readonly string[] LeftTopBridge4Hashes={
+            "9e823b6c4fc8d3a4ee21d1c3fa548b7032771ab21d07c8e4ee7f5b734738ceb1",
+            "ecdbbe9ca1b06a1cdd5247974e9bda3aac010675af888cc4148b44f1a781dedf",
+            "900eeff6aefc61b2b4b6ca868b6472beeb426eba494a250c8335bfca17042872",
+            "ff8ecdec52076ff22c05df1757c6cdfd355ad9fdd35af360db81ef073ec81f3a",
+            "b92a68c49e7cbb7be5c84619e54d9c3347d3d69340a4ae5f4220b2af20606f39",
+            "2a823e3e0a83b39777a9cf39812bcb71c12e4c302fc07e444edae97490127162",
+            "092ec98372fc10b916a7547cbfcff347e0dcc7e1b1fff24848fa31be878a6561"
+        };
+        private const string LeftBridge4Hash="e7857085f17e7fe3bf4dd60282eeae3517bf5b5ff78906d567a9110e6e4c4d49";
+        private const string Bridge3Hash="97170c42163bb0e8ba916a4ab1b3a50d9fb3fffb403b3488007f6222f0157d29";
         private const string TopRowSpeed2Hash="99ff4b3318f13a247003955767198f003f2ff09524447e0e150b1507272271a2";
         private static readonly string[] WideHashes={
             "b335709cacd0e61df2516e3ddc6382c62151c6ed3f1a7bd006fb1121eb8b67a4",
@@ -250,11 +262,19 @@ internal static class PortraitUsb
             this.cutting=cutting; this.wide=wide; this.order=order;
         }
 
+        private static bool ReverseDrawing(PopOutOrder value)
+        {
+            return value==PopOutOrder.Reverse || value==PopOutOrder.ReverseDepth4 || value==PopOutOrder.ReverseDepth4Force21 || value==PopOutOrder.ReverseDepth4Force23 || value==PopOutOrder.ReverseDepth4Force25 || value==PopOutOrder.ReverseDepth4Force28 || value==PopOutOrder.ReverseDepth5Force15 || value==PopOutOrder.ReverseDepth5Force12 || value==PopOutOrder.ReverseDepth5Force10;
+        }
+
         private string Step(int index)
         {
             if (wide && index==1) return "TB99|TB52,2|TB51,200|TB53,10|TB55,1|APS|TB123,4888,3918,118,118";
-            if (wide && index==3) return "\\0,0|Z4888,3918|FX20,TJ0";
+            string force=order==PopOutOrder.ReverseDepth5Force10 ? "FX10" : (order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force12Bridge3 || order==PopOutOrder.ReverseDepth5Force12LeftBridge4 || order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4) ? "FX12" : order==PopOutOrder.ReverseDepth5Force15 ? "FX15" : order==PopOutOrder.ReverseDepth4Force28 ? "FX28" : order==PopOutOrder.ReverseDepth4Force25 ? "FX25" : order==PopOutOrder.ReverseDepth4Force23 ? "FX23" : order==PopOutOrder.ReverseDepth4Force21 ? "FX21" : "FX20";
+            if (wide && index==3) return "\\0,0|Z4888,3918|"+force+",TJ0";
+            if (index==4 && force!="FX20") return Steps[index].Replace("FX20",force);
             if (order==PopOutOrder.TopRowSpeed2 && (index==4 || index==5)) return "!2"+Steps[index].Substring(2);
+            if ((order==PopOutOrder.ReverseDepth4 || order==PopOutOrder.ReverseDepth4Force21 || order==PopOutOrder.ReverseDepth4Force23 || order==PopOutOrder.ReverseDepth4Force25 || order==PopOutOrder.ReverseDepth4Force28) && index==5) return Steps[index].Replace("TF5,1","TF4,1");
             return Steps[index];
         }
 
@@ -268,14 +288,19 @@ internal static class PortraitUsb
         public void Prepare(byte[] bytes)
         {
             int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
-            if (!cutting || firmwareRequested || contour!=null || (wide ? prefix<0 : bytes.Length!=502) ||
-                (order==PopOutOrder.TopRowSpeed2 && prefix!=WideLengths.Length-1))
+            bool leftTopBridge4=order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4;
+            int leftTopPrefix=bytes.Length%498==0 ? bytes.Length/498-1 : -1;
+            bool leftBridge4=order==PopOutOrder.ReverseDepth5Force12LeftBridge4;
+            bool bridge3=order==PopOutOrder.ReverseDepth5Force12Bridge3;
+            if (!cutting || firmwareRequested || contour!=null ||
+                (leftTopBridge4 ? !wide || leftTopPrefix<0 || leftTopPrefix>=LeftTopBridge4Hashes.Length : bridge3 || leftBridge4 ? !wide || bytes.Length!=Bridge3Length : wide ? prefix<0 : bytes.Length!=502) ||
+                ((order==PopOutOrder.TopRowSpeed2 || order==PopOutOrder.ReverseDepth4 || order==PopOutOrder.ReverseDepth4Force21 || order==PopOutOrder.ReverseDepth4Force23 || order==PopOutOrder.ReverseDepth4Force25 || order==PopOutOrder.ReverseDepth4Force28 || order==PopOutOrder.ReverseDepth5Force15 || order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force10) && prefix!=WideLengths.Length-1))
                 throw new IOException("Invalid supervised Pop Out specimen submission.");
             using (var sha=SHA256.Create())
             {
                 string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
-                string approved=order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
-                    order==PopOutOrder.Reverse ? ReverseWideHashes[prefix] : wide ? WideHashes[prefix] : SpecimenHash;
+                string approved=leftTopBridge4 ? LeftTopBridge4Hashes[leftTopPrefix] : leftBridge4 ? LeftBridge4Hash : bridge3 ? Bridge3Hash : order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
+                    ReverseDrawing(order) ? ReverseWideHashes[prefix] : wide ? WideHashes[prefix] : SpecimenHash;
                 if (digest!=approved)
                     throw new IOException("The contour does not match the approved Pop Out specimen.");
             }
@@ -402,11 +427,11 @@ internal static class PortraitUsb
             bool rejected=false;
             try { gate.Prepare(invalid); } catch(IOException) { rejected=true; }
             Check(rejected);
-            if (wide && drawing.Length==WideLengths[WideLengths.Length-1])
+            if (wide && (drawing.Length==WideLengths[WideLengths.Length-1] || drawing.Length==Bridge3Length))
             {
                 foreach (PopOutOrder other in Enum.GetValues(typeof(PopOutOrder)))
                 {
-                    if (other==order) continue;
+                    if (other==order || (ReverseDrawing(order) && ReverseDrawing(other))) continue;
                     rejected=false;
                     try { new PopOutBench(true,true,other).Prepare(drawing); } catch(IOException) { rejected=true; }
                     Check(rejected);
@@ -432,6 +457,8 @@ internal static class PortraitUsb
             if (wide) Check(!gate.Permit(Framed(Steps[3])));
             for (int i=3;i<6;i++)
             {
+                if (i==5) Check(!gate.Permit(Framed(gate.Step(i).Contains("TF4,1") ? gate.Step(i).Replace("TF4,1","TF5,1") : gate.Step(i).Replace("TF5,1","TF4,1"))));
+                if (i==3 || i==4) Check(!gate.Permit(Framed(gate.Step(i).Contains("FX10") ? gate.Step(i).Replace("FX10","FX12") : gate.Step(i).Contains("FX12") ? gate.Step(i).Replace("FX12","FX15") : gate.Step(i).Contains("FX15") ? gate.Step(i).Replace("FX15","FX20") : gate.Step(i).Contains("FX28") ? gate.Step(i).Replace("FX28","FX25") : gate.Step(i).Contains("FX25") ? gate.Step(i).Replace("FX25","FX23") : gate.Step(i).Contains("FX23") ? gate.Step(i).Replace("FX23","FX21") : gate.Step(i).Contains("FX21") ? gate.Step(i).Replace("FX21","FX20") : gate.Step(i).Replace("FX20","FX21"))));
                 if (i==4 || i==5)
                 {
                     string wrong=order==PopOutOrder.TopRowSpeed2 ? Steps[i] : "!2"+Steps[i].Substring(2);
@@ -491,9 +518,20 @@ internal static class PortraitUsb
         try
         {
             if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide" ||
-                args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
+                args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" || args[0]=="self-test-popout-wide-reverse-depth5-force10" || args[0]=="self-test-popout-wide-reverse-depth5-force12" || args[0]=="self-test-popout-wide-reverse-depth5-force15" || args[0]=="self-test-popout-wide-reverse-depth4-force28" || args[0]=="self-test-popout-wide-reverse-depth4-force25" || args[0]=="self-test-popout-wide-reverse-depth4-force23" || args[0]=="self-test-popout-wide-reverse-depth4-force21" || args[0]=="self-test-popout-wide-reverse-depth4" || args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
             {
-                var orderTest=args[0]=="self-test-popout-wide-top-row-speed2" ? PopOutOrder.TopRowSpeed2 :
+                var orderTest=args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" ? PopOutOrder.ReverseDepth5Force12LeftBridge4 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" ? PopOutOrder.ReverseDepth5Force12Bridge3 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force10" ? PopOutOrder.ReverseDepth5Force10 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12" ? PopOutOrder.ReverseDepth5Force12 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force15" ? PopOutOrder.ReverseDepth5Force15 :
+                    args[0]=="self-test-popout-wide-reverse-depth4-force28" ? PopOutOrder.ReverseDepth4Force28 :
+                    args[0]=="self-test-popout-wide-reverse-depth4-force25" ? PopOutOrder.ReverseDepth4Force25 :
+                    args[0]=="self-test-popout-wide-reverse-depth4-force23" ? PopOutOrder.ReverseDepth4Force23 :
+                    args[0]=="self-test-popout-wide-reverse-depth4-force21" ? PopOutOrder.ReverseDepth4Force21 :
+                    args[0]=="self-test-popout-wide-reverse-depth4" ? PopOutOrder.ReverseDepth4 :
+                    args[0]=="self-test-popout-wide-top-row-speed2" ? PopOutOrder.TopRowSpeed2 :
                     args[0]=="self-test-popout-wide-reverse" ? PopOutOrder.Reverse : PopOutOrder.Forward;
                 bool wideTest=args[0]!="self-test-popout";
                 var input=Console.ReadLine();
@@ -520,7 +558,18 @@ internal static class PortraitUsb
             }
             bool reverse = args.Length==2 && (args[0]=="bench-popout-wide-reverse-scan" || args[0]=="bench-popout-wide-reverse-cut");
             bool speed2 = args.Length==2 && (args[0]=="bench-popout-wide-top-row-speed2-scan" || args[0]=="bench-popout-wide-top-row-speed2-cut");
-            var order= speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
+            bool depth4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth4-scan" || args[0]=="bench-popout-wide-reverse-depth4-cut");
+            bool force21 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth4-force21-scan" || args[0]=="bench-popout-wide-reverse-depth4-force21-cut");
+            bool force23 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth4-force23-scan" || args[0]=="bench-popout-wide-reverse-depth4-force23-cut");
+            bool force25 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth4-force25-scan" || args[0]=="bench-popout-wide-reverse-depth4-force25-cut");
+            bool force28 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth4-force28-scan" || args[0]=="bench-popout-wide-reverse-depth4-force28-cut");
+            bool force15 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force15-scan" || args[0]=="bench-popout-wide-reverse-depth5-force15-cut");
+            bool force12 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-cut");
+            bool force10 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force10-scan" || args[0]=="bench-popout-wide-reverse-depth5-force10-cut");
+            bool bridge3 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-bridge3-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-bridge3-cut");
+            bool leftBridge4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-left-bridge4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-left-bridge4-cut");
+            bool leftTopBridge4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-left-top-bridge4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-left-top-bridge4-cut");
+            var order= leftTopBridge4 ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 : leftBridge4 ? PopOutOrder.ReverseDepth5Force12LeftBridge4 : bridge3 ? PopOutOrder.ReverseDepth5Force12Bridge3 : force10 ? PopOutOrder.ReverseDepth5Force10 : force12 ? PopOutOrder.ReverseDepth5Force12 : force15 ? PopOutOrder.ReverseDepth5Force15 : force28 ? PopOutOrder.ReverseDepth4Force28 : force25 ? PopOutOrder.ReverseDepth4Force25 : force23 ? PopOutOrder.ReverseDepth4Force23 : force21 ? PopOutOrder.ReverseDepth4Force21 : depth4 ? PopOutOrder.ReverseDepth4 : speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
             bool wide = order!=PopOutOrder.Forward || (args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut"));
             bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
             if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])

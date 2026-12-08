@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkPopOutSheetPaths,cutPolyline,makeWidePopOutJob,planCut} from '../print-cut.mjs';
 import {PortraitProtocol} from '../portrait4.mjs';
-import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,TOP_ROW_SPEED2_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame} from '../portrait4-popout.mjs';
+import {POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,REVERSE_POP_OUT_PROFILE,TOP_ROW_SPEED2_POP_OUT_PROFILE,compilePopOutPaths,popOutDrawFrame,popOutProfile,widePopOutProfile} from '../portrait4-popout.mjs';
 
 const evidence=JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/portrait4-popout-frida.json',import.meta.url)));
 const bytesFor=item=>Buffer.from(item.hex.replaceAll(' ',''),'hex');
@@ -201,6 +202,97 @@ test('speed 2 is set twice in the captured Pop Out setup order, after registrati
   scan.done();
 });
 
+for(const [depth,force] of [[4,21],[4,23],[4,25],[4,28],[5,15],[5,12],[5,10]])test(`260 GSM depth ${depth} force ${force} preserves the historical contours and sets the expected tool values`,async()=>{
+  const plan=widePlan(7),device='1'.repeat(32);
+  const baseline=makeWidePopOutJob(plan,1,device,{order:'reverse-depth4'});
+  const job=makeWidePopOutJob(plan,1,device,{order:`reverse-depth${depth}-force${force}`});
+  assert.deepEqual(job.tool,{...baseline.tool,depth,force});
+  const packets=compilePopOutPaths(job.paths,REVERSE_POP_OUT_PROFILE);
+  const bytes=Buffer.concat(packets);
+  assert.equal(bytes.length,3503);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),'fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c');
+  const setup=[[frame('FG'),[wideTransfer(22)]],status('0'),...[1732,1734,1736].map(s=>[wideTransfer(s),[]])];
+  const register=[...setup,[Buffer.from([27,5]),[wideTransfer(1798),wideTransfer(1802)]],status('0')];
+  const {protocol,done}=transcript([...register,status('0'),[Buffer.from([27,21]),[frame(' 2, 0')]],
+    [frame('\\0,0','Z4888,3918',`FX${force},TJ0`),[]],
+    [frame('!3','FC0','FE0,0','FF1,0,0','FF1,1,0',`FX${force},TJ3`),[]],[frame('!3','FC18',`TF${depth},1`),[]],
+    status('0'),...packets.map(packet=>[packet,[]]),status('1'),status('0'),[wideTransfer(2016),[]],status('0'),
+    [wideTransfer(2022),[]],status('0'),[wideTransfer(2032),[]],status('1'),status('0')]);
+  assert.equal(await protocol.registerPopOut(job),true);
+  assert.deepEqual(await protocol.cutPopOut(job),{observed:true});
+  done();
+  if(process.platform==='win32'&&process.env.CARD_STUDIO_PORTRAIT_HELPER){
+    const result=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,[`self-test-popout-wide-reverse-depth${depth}-force${force}`],
+      {input:bytes.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.equal(result.status,0,result.stderr+' '+result.stdout);
+  }
+});
+
+for(const [suffix,hash] of [
+  ['bridge3','97170c42163bb0e8ba916a4ab1b3a50d9fb3fffb403b3488007f6222f0157d29'],
+  ['left-bridge4','e7857085f17e7fe3bf4dd60282eeae3517bf5b5ff78906d567a9110e6e4c4d49'],
+  ['left-top-bridge4','092ec98372fc10b916a7547cbfcff347e0dcc7e1b1fff24848fa31be878a6561'],
+])test(`${suffix} retains thirteen centred intervals and the original contour bounds on every card`,()=>{
+  const plan=widePlan(7),device='1'.repeat(32),order='reverse-depth5-force12-'+suffix;
+  const baseline=makeWidePopOutJob(plan,1,device,{order:'reverse-depth5-force12'});
+  const trial=makeWidePopOutJob(plan,1,device,{order});
+  assert.deepEqual(trial.paths,baseline.paths);
+  assert.deepEqual(trial.tool,baseline.tool);
+  const inspect=packets=>{
+    const cards=[];
+    let card,point,travel=0,start=null;
+    for(const record of records(packets)){
+      const command=record.toString('ascii');
+      if(command==='ZF95,1')start={travel,point};
+      else if(command==='ZF127,1'&&start!==null){
+        card.bridges.push({centre:(start.travel+travel)/2,length:travel-start.travel,endpoints:[start.point,point]});
+        start=null;
+      }else if(record[0]===77){
+        point=command.slice(1).split(',').map(Number);travel=0;
+        card={points:[point],bridges:[]};cards.push(card);
+      }else if(record[0]===66){
+        for(const [feed,carriage] of deltas(record)){
+          travel+=Math.hypot(feed,carriage);
+          point=[point[0]+feed,point[1]+carriage];
+          card.points.push(point);
+        }
+      }
+    }
+    return cards;
+  };
+  const packets=compilePopOutPaths(trial.paths,popOutProfile(trial.profile));
+  const old=inspect(compilePopOutPaths(baseline.paths,popOutProfile(baseline.profile)));
+  const cards=inspect(packets);
+  assert.equal(cards.length,7);
+  for(const [i,card] of cards.entries()){
+    assert.equal(card.bridges.length,13);
+    assert.deepEqual(card.points[0],old[i].points[0]);
+    assert.deepEqual(card.points.at(-1),card.points[0]);
+    assert.ok(trial.paths[i].every(([y,x])=>card.points.some(([a,b])=>a===y&&b===x)));
+    for(const [n,bridge] of card.bridges.entries()){
+      const left=suffix==='left-bridge4'?i>=4&&[8,9,10].includes(n+1):
+        suffix==='left-top-bridge4'&&(i<4?[8,9]:[8,9,10]).includes(n+1);
+      const top=suffix==='left-top-bridge4'&&(i<4?[10,11,12,13]:[12,13]).includes(n+1);
+      const wider=left||top;
+      assert.ok(Math.abs(bridge.length-(wider?80:60))<2);
+      if(wider){
+        const axis=top?0:1;
+        const edge=Math.min(...trial.paths[i].map(point=>point[axis]));
+        assert.ok(bridge.endpoints.every(point=>point[axis]===edge));
+      }
+      assert.ok(Math.abs(bridge.centre-old[i].bridges[n].centre)<2);
+    }
+  }
+  const bytes=Buffer.concat(packets);
+  assert.equal(bytes.length,3486);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),hash);
+  if(process.platform==='win32'&&process.env.CARD_STUDIO_PORTRAIT_HELPER){
+    const result=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-'+order],
+      {input:bytes.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+    assert.equal(result.status,0,result.stderr+' '+result.stdout);
+  }
+});
+
 test('the compiled Windows USB gate accepts each approved prefix without a connected cutter',
   {skip:process.platform!=='win32'||!process.env.CARD_STUDIO_PORTRAIT_HELPER},()=>{
     for(let count=1;count<=7;count++){
@@ -274,4 +366,26 @@ test('missing or failed registration, cancellation, scan-only, and uncertain mov
   cancelled.signal.abort();
   await assert.rejects(cancelled.protocol.registerPopOut(job),{name:'AbortError'});
   cancelled.done();
+});
+
+test('Koala 260 production uses the tested tool and helper whitelist for every occupied prefix',()=>{
+  const order='reverse-depth5-force12-left-top-bridge4',profile=widePopOutProfile(order);
+  for(let count=1;count<=7;count++){
+    const plan=planCut({cut_artwork_trial:true,cut_artwork_production:true,artwork_material:'koala-260'},
+      [{image_path:'fixture.png',quantity:count}],[]);
+    assert.deepEqual(plan.compensation,{method:'auto',bleed_mm:.5,enlarge:false});
+    assert.throws(()=>makeWidePopOutJob(plan,1,'1'.repeat(32),{order:'reverse'}),/supervised wide/);
+    const job=makeWidePopOutJob(plan,1,'1'.repeat(32),{order});
+    assert.equal(job.tool.force,12);
+    assert.equal(job.paths.length,count);
+    const bytes=Buffer.concat(compilePopOutPaths(job.paths,profile));
+    assert.equal(bytes.length,498*count);
+    if(process.platform==='win32'&&process.env.CARD_STUDIO_PORTRAIT_HELPER){
+      const verify=drawing=>spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-'+order],
+        {input:drawing.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+      assert.equal(verify(bytes).status,0);
+      bytes[40]^=1;
+      assert.notEqual(verify(bytes).status,0);
+    }
+  }
 });

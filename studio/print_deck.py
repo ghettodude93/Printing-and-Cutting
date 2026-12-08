@@ -125,7 +125,7 @@ def prepare_image(task):
             target = min(2400, native_ppi) if p['quality'] == 'full' else {'compact': 300, '600': 600, '1200': 1200}[p['quality']]
             width = round(p['card_width'] / 25.4 * target)
             height = round(p['card_height'] / 25.4 * target)
-            bx = by = round((TARGET_MM if extended else p['bleed']) / 25.4 * target)
+            bx = by = round((compensation.get('bleed_mm', TARGET_MM) if extended else p['bleed']) / 25.4 * target)
             if corrected:
                 image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target)
             else:
@@ -234,6 +234,7 @@ def draw_calibration(pdf, p):
 def draw_cut_sheet(pdf, page, p, prepared):
     use_extension = p.get('compensation', {}).get('method', 'off') != 'off'
     regions = artwork_layout(page, p, prepared)[0] if use_extension else None
+    target, black_target = extension_limits(p)
     for index, (card, entry) in enumerate(page):
         source = entry['image_path']
         if not source:
@@ -248,12 +249,12 @@ def draw_cut_sheet(pdf, page, p, prepared):
             pdf.clipPath(clip, stroke=0, fill=0)
             if resource['color'] is not None:
                 pdf.setFillColorRGB(*(value / 255 for value in resource['color']))
-                pdf.rect((trim['x']-BLACK_TARGET_MM) * mm, (p['height']-trim['y']-trim['h']-BLACK_TARGET_MM) * mm,
-                         (trim['w']+2*BLACK_TARGET_MM) * mm, (trim['h']+2*BLACK_TARGET_MM) * mm, stroke=0, fill=1)
+                pdf.rect((trim['x']-black_target) * mm, (p['height']-trim['y']-trim['h']-black_target) * mm,
+                         (trim['w']+2*black_target) * mm, (trim['h']+2*black_target) * mm, stroke=0, fill=1)
                 b = trim
             else:
-                b = dict(x=trim['x']-TARGET_MM, y=trim['y']-TARGET_MM,
-                         w=trim['w']+2*TARGET_MM, h=trim['h']+2*TARGET_MM)
+                b = dict(x=trim['x']-target, y=trim['y']-target,
+                         w=trim['w']+2*target, h=trim['h']+2*target)
         angle = card['rotation']
         rotated = angle in (90, 270)
         w, h = (b['h'], b['w']) if rotated else (b['w'], b['h'])
@@ -273,10 +274,15 @@ def draw_cut_sheet(pdf, page, p, prepared):
     pdf.showPage()
 
 
+def extension_limits(p):
+    limit = p.get('compensation', {}).get('bleed_mm')
+    return (TARGET_MM, BLACK_TARGET_MM) if limit is None else (limit, limit)
+
+
 def artwork_layout(page, p, prepared):
     colors = [prepared.get(entry['image_path'], {}).get('color') for _, entry in page]
     return artwork_regions([box(card['trim']) for card, _ in page], colors, box(p['printable']),
-                           list(map(box, p['exclusions'])) if page.side == 'first' else [])
+                           list(map(box, p['exclusions'])) if page.side == 'first' else [], *extension_limits(p))
 
 
 def artwork_report(page, p, prepared):
@@ -285,10 +291,11 @@ def artwork_report(page, p, prepared):
         return {'warnings': ['Using the original 0.5 mm bleed. Outward cutting errors may leave white edges.']}
     _, conflicts, limited = artwork_layout(page, p, prepared)
     count = methods.count('black')
-    warnings = [f'{count} of {len(methods)} cards use up to {BLACK_TARGET_MM:g} mm of matching dark border fill.'
-                if count else f'Up to {TARGET_MM:g} mm of artwork extension.']
+    target, black_target = extension_limits(p)
+    warnings = [f'{count} of {len(methods)} cards use up to {black_target:g} mm of matching dark border fill.'
+                if count else f'Up to {target:g} mm of artwork extension.']
     if 0 < count < len(methods):
-        warnings.append(f'Other cards use up to {TARGET_MM:g} mm of edge extension.')
+        warnings.append(f'Other cards use up to {target:g} mm of edge extension.')
     if conflicts:
         pairs = ', '.join(f'{a}/{b} ({coverage:g} mm each)' for (a, b), coverage in sorted(conflicts.items()))
         warnings.append('Competing artwork splits the available gaps between slots: ' + pairs + '.')
@@ -296,7 +303,7 @@ def artwork_report(page, p, prepared):
     if limited:
         warnings.append('Print limits, registration clearances or neighboring trims clip extension at slots ' +
                         ', '.join(map(str, sorted(limited))) + '.')
-    return {'methods': methods, 'black_extension_mm': BLACK_TARGET_MM if count else None, 'warnings': warnings}
+    return {'methods': methods, 'black_extension_mm': black_target if count else None, 'warnings': warnings}
 
 
 class CutPage(list):
