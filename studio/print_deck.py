@@ -19,12 +19,12 @@ from reportlab import rl_config
 from reportlab.pdfbase.pdfdoc import PDFImageXObject
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
-from studio.print_artwork import BLACK_TARGET_MM, METHODS, TARGET_MM, artwork_regions, box, prepare_artwork
+from studio.print_artwork import BLACK_TARGET_MM, METHODS, TARGET_MM, artwork_regions, box, opaque_white_corners, prepare_artwork
 
 rl_config.useA85 = 0
 # Prepared files contain a small header followed by a PDF-ready lossless stream.
-HEADER = struct.Struct('!8sIIBBBBB')
-MAGIC = b'CFPRINT2'
+HEADER = struct.Struct('!8sIIBBBBBB')
+MAGIC = b'CFPRINT3'
 CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name('print_artwork.py').read_bytes()).hexdigest()
 
 
@@ -85,11 +85,11 @@ def parallel_map(function, tasks, workers):
 
 def resource_info(filename):
     with open(filename, 'rb') as stream:
-        magic, width, height, native, method, r, g, b = HEADER.unpack(stream.read(HEADER.size))
+        magic, width, height, native, method, r, g, b, corner_review = HEADER.unpack(stream.read(HEADER.size))
     if magic != MAGIC:
         raise ValueError('Invalid prepared print image')
     return dict(path=str(filename), width=width, height=height, native=bool(native),
-                method=METHODS[method], color=(r, g, b) if METHODS[method] == 'black' else None)
+                method=METHODS[method], corner_review=bool(corner_review), color=(r, g, b) if METHODS[method] == 'black' else None)
 
 
 def prepare_image(task):
@@ -110,12 +110,17 @@ def prepare_image(task):
         return source, resource_info(filename), True
     with Image.open(source) as raw:
         method, color = None, None
+        corner_review = False
         native = not corrected and p['quality'] == 'full' and not p['bleed'] and raw.mode == 'RGB' and is_srgb(raw)
         if native:
             image = raw.copy()
         else:
-            original = raw.copy() if is_srgb(raw) else to_srgb(raw)
-            if original.mode == 'RGB':
+            if extended and ('A' in raw.getbands() or 'transparency' in raw.info):
+                original = raw.convert('RGBA')
+            else:
+                original = raw
+            original = original.copy() if is_srgb(original) else to_srgb(original)
+            if original.mode == 'RGB' or extended and original.mode == 'RGBA':
                 image = original
             else:
                 original = original.convert('RGBA')
@@ -126,6 +131,8 @@ def prepare_image(task):
             width = round(p['card_width'] / 25.4 * target)
             height = round(p['card_height'] / 25.4 * target)
             bx = by = round((compensation.get('bleed_mm', TARGET_MM) if extended else p['bleed']) / 25.4 * target)
+            if extended:
+                corner_review = opaque_white_corners(original, p['radius'] * native_ppi / 25.4)
             if corrected:
                 image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target)
             else:
@@ -144,7 +151,7 @@ def prepare_image(task):
         compressed = zlib.compress(image.tobytes(), 3)
         with tempfile.NamedTemporaryFile(dir=cache, suffix='.tmp', delete=False) as out:
             temporary = Path(out.name)
-            out.write(HEADER.pack(MAGIC, image.width, image.height, native, METHODS.index(method), *(color or (0, 0, 0))))
+            out.write(HEADER.pack(MAGIC, image.width, image.height, native, METHODS.index(method), *(color or (0, 0, 0)), corner_review))
             out.write(compressed)
         try:
             os.replace(temporary, filename)
@@ -303,7 +310,9 @@ def artwork_report(page, p, prepared):
     if limited:
         warnings.append('Print limits, registration clearances or neighboring trims clip extension at slots ' +
                         ', '.join(map(str, sorted(limited))) + '.')
-    return {'methods': methods, 'black_extension_mm': black_target if count else None, 'warnings': warnings}
+    review = [i for i, (_, entry) in enumerate(page, 1) if prepared[entry['image_path']]['corner_review']]
+    return {'methods': methods, 'black_extension_mm': black_target if count else None,
+            'corner_review': review, 'warnings': warnings}
 
 
 class CutPage(list):

@@ -206,7 +206,7 @@ internal static class PortraitUsb
         return (bytes.Length==2 && bytes[0]==27 && bytes[1]==5) ||
             (bytes.Length==3 && bytes[0]==70 && bytes[1]==71 && bytes[2]==3);
     }
-    private enum PopOutOrder { Forward, Reverse, TopRowSpeed2, ReverseDepth4, ReverseDepth4Force21, ReverseDepth4Force23, ReverseDepth4Force25, ReverseDepth4Force28, ReverseDepth5Force15, ReverseDepth5Force12, ReverseDepth5Force10, ReverseDepth5Force12Bridge3, ReverseDepth5Force12LeftBridge4, ReverseDepth5Force12LeftTopBridge4 }
+    private enum PopOutOrder { Forward, Reverse, TopRowSpeed2, ReverseDepth4, ReverseDepth4Force21, ReverseDepth4Force23, ReverseDepth4Force25, ReverseDepth4Force28, ReverseDepth5Force15, ReverseDepth5Force12, ReverseDepth5Force10, ReverseDepth5Force12Bridge3, ReverseDepth5Force12LeftBridge4, ReverseDepth5Force12LeftTopBridge4, ReverseDepth5Force12FinalThreeBridge4, ReverseDepth5Force12FinalThreeBridge5, ReverseDepth5Force12FinalThreeBridge55, ReverseDepth5Force12FinalThreeBridge6, ReverseDepth5Force12FinalThreeBridge7, ReverseDepth5Force12CardTwoLeft8 }
     private sealed class PopOutBench
     {
         // The original specimen and the seven fixed wide-sheet prefixes are the only approved contours.
@@ -223,6 +223,53 @@ internal static class PortraitUsb
             "fe1189139acc5f9059049d6f559a9cf0051ca4f177c94e6cbdc1baf418dbf96c"
         };
         private const int Bridge3Length=3486;
+        private static readonly int[] FinalThreeBridge6Lengths={508,1016,1524,2022,2520,3018,3516};
+        private static readonly string[] CardTwoLeft8Hashes={
+            "6ed51c1253f0313ebef43718ec296532ac3030c944cead20b734d3b78845d74e",
+            "7c6892b71c7afff87e120961b3b07144523b0824a51680e4e9276a671b0ccb6c",
+            "fc69672c2a825cfba5cd84af10d3320c7203bc7c8150de8abe7ad611b68a2287",
+            "3b1d1e91f22aa092440d2617bea52ac696a97fa5a193306a135e89958af34183",
+            "ad5603a6d920a0e0e519c6a3b70d65edcc3eb7d12a2b40dcde6995afbbf92b26",
+            "f9a183a25de0b5dec963355fc8e229a6a8c1dd84c31993a37b0dc98245613803",
+            "943c65270968e467449c7672aaf1cfcdbfde4c2e777da48e1d620fff6dd3b09f"
+        };
+        private static readonly string[] FinalThreeBridge7Hashes={
+            "6ed51c1253f0313ebef43718ec296532ac3030c944cead20b734d3b78845d74e",
+            "d998f7ca576df74404107e6ee77c4077a5b46086e90bbad4f5ba73884cd5b0e8",
+            "3df90348ead4f42410a7aa6fbb20306ec51ac9c389fe16a588b11972f4eb9d7f",
+            "9c86d89f8dbc9d5765c7ba62cc51b127b08d299336155e41b23cb297b1006707",
+            "dd7317b3135ac61a5f455b767b32521a935d7888bd04f9d3049683cfd1a94eae",
+            "f0d1c4e9b9a1662337cc36d9f6e5704344750751c141f07ddef2aeb470904793",
+            "c3dcfde0e36dd21b47c5a2dab93aeb1ae0afe23bbdfac4743c030fcf558c385d"
+        };
+        private static readonly string[] FinalThreeBridge6Hashes={
+            "8d299b90ae40dcb01c9b80c7cf257dabcf614a453122fd2aa0e53000b955b986",
+            "f142f692281d1925d3f6631302d377e69ba6bf1520d22aaa18e0bd9aac818407",
+            "e634956dc3bf39fd13f0f6e832efee2800c1208ce23a998fb4e234b82df782fa",
+            "91fb3b3c977049fb35e957badae3eabe4d4ac33e8f8bf10af028c9cb9fa92a17",
+            "8408b0756e9917b30f369cc1981058191c7cac6be4aa9f9f1b337abfcd046155",
+            "a7889b53ce19e6fe38a56420742accbc8681974215bda6aaccc6258fa1e26e99",
+            "38cd68ae28384025a8ffba5966f73b5caf72b2dd558e84e3cdac619fac4f043e"
+        };
+        private static readonly string[] FinalThreeBridge55Hashes={
+            "2f4f8395449709310f0c369d02efcdbf5881ad4032e6e291166784e0b8af55ec",
+            "1258d7c8dc5b81fdefa64fd9187afee38212958206a58258d58dd64c79c7695c",
+            "311ca8bbe52c90e2d6bef402782c574d70c591cb1acb342b8ed345e72ecb3f20",
+            "d1bbef9976c1cce1b06c4dd66050525fda7dcea6785a7e1f5f9f4fe7cc979070",
+            "fad6f635a9ad4893f5cd85c9e3eb9b35917afe4d6056c43e33249e40c8e315be",
+            "a9385afa83920ecb5b7a131a979b76fb9f36e9c9e4842d1a774beb86dff94d1f",
+            "92d8ee91367903141e88c69217d6baf55185a01ded5c60472b26be6ae5b77715"
+        };
+        private static readonly string[] FinalThreeBridge5Hashes={
+            "ba3a35f6d04c4a9786fa73a00eca05dcc907e8dacfb6e61de032e2128cf9e299",
+            "702cd7bc88094734c56fc402d48c33d13fd8ccac173e21d5a2f28d8558be3cd0",
+            "8063e42e3db3eb16b962840852d15b885bce92dac68cf728ea2ba40289c2313d",
+            "1368a95e259d592303822653b1f0f033daf1bb9d2fc1aecb2bdadfe5fe2b62bc",
+            "b7d700d701c88a32dcab1f71f039bede692e3662fd3ce8b0a5819ebeb225ef4c",
+            "94c4b75f9893a9fa1c52d94f7df136c07d3364a90bb2902defa938c3e96699c7",
+            "10d7beb89c85314c4e2033ff4da3e9bed6a85f6f469f65d7900e261091a171fe"
+        };
+        private const string FinalThreeBridge4Hash="0e06c6e7e710c8397a12c028fcc48445c128ce90c27278a1b168e127239cb306";
         private static readonly string[] LeftTopBridge4Hashes={
             "9e823b6c4fc8d3a4ee21d1c3fa548b7032771ab21d07c8e4ee7f5b734738ceb1",
             "ecdbbe9ca1b06a1cdd5247974e9bda3aac010675af888cc4148b44f1a781dedf",
@@ -270,7 +317,7 @@ internal static class PortraitUsb
         private string Step(int index)
         {
             if (wide && index==1) return "TB99|TB52,2|TB51,200|TB53,10|TB55,1|APS|TB123,4888,3918,118,118";
-            string force=order==PopOutOrder.ReverseDepth5Force10 ? "FX10" : (order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force12Bridge3 || order==PopOutOrder.ReverseDepth5Force12LeftBridge4 || order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4) ? "FX12" : order==PopOutOrder.ReverseDepth5Force15 ? "FX15" : order==PopOutOrder.ReverseDepth4Force28 ? "FX28" : order==PopOutOrder.ReverseDepth4Force25 ? "FX25" : order==PopOutOrder.ReverseDepth4Force23 ? "FX23" : order==PopOutOrder.ReverseDepth4Force21 ? "FX21" : "FX20";
+            string force=order==PopOutOrder.ReverseDepth5Force10 ? "FX10" : (order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force12Bridge3 || order==PopOutOrder.ReverseDepth5Force12LeftBridge4 || order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 || order==PopOutOrder.ReverseDepth5Force12CardTwoLeft8) ? "FX12" : order==PopOutOrder.ReverseDepth5Force15 ? "FX15" : order==PopOutOrder.ReverseDepth4Force28 ? "FX28" : order==PopOutOrder.ReverseDepth4Force25 ? "FX25" : order==PopOutOrder.ReverseDepth4Force23 ? "FX23" : order==PopOutOrder.ReverseDepth4Force21 ? "FX21" : "FX20";
             if (wide && index==3) return "\\0,0|Z4888,3918|"+force+",TJ0";
             if (index==4 && force!="FX20") return Steps[index].Replace("FX20",force);
             if (order==PopOutOrder.TopRowSpeed2 && (index==4 || index==5)) return "!2"+Steps[index].Substring(2);
@@ -288,18 +335,25 @@ internal static class PortraitUsb
         public void Prepare(byte[] bytes)
         {
             int prefix=wide ? Array.IndexOf(WideLengths,bytes.Length) : -1;
+            bool cardTwoLeft8=order==PopOutOrder.ReverseDepth5Force12CardTwoLeft8;
+            bool finalThreeBridge7=order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge7;
+            bool finalThreeBridge6=order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge6;
+            int bridge6Prefix=Array.IndexOf(FinalThreeBridge6Lengths,bytes.Length);
+            bool finalThreeBridge55=order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge55;
+            bool finalThreeBridge5=order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge5;
+            bool finalThreeBridge4=order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge4;
             bool leftTopBridge4=order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4;
             int leftTopPrefix=bytes.Length%498==0 ? bytes.Length/498-1 : -1;
             bool leftBridge4=order==PopOutOrder.ReverseDepth5Force12LeftBridge4;
             bool bridge3=order==PopOutOrder.ReverseDepth5Force12Bridge3;
             if (!cutting || firmwareRequested || contour!=null ||
-                (leftTopBridge4 ? !wide || leftTopPrefix<0 || leftTopPrefix>=LeftTopBridge4Hashes.Length : bridge3 || leftBridge4 ? !wide || bytes.Length!=Bridge3Length : wide ? prefix<0 : bytes.Length!=502) ||
+                (finalThreeBridge6 || finalThreeBridge7 || cardTwoLeft8 ? !wide || bridge6Prefix<0 : leftTopBridge4 || finalThreeBridge5 || finalThreeBridge55 ? !wide || leftTopPrefix<0 || leftTopPrefix>=LeftTopBridge4Hashes.Length : bridge3 || leftBridge4 || finalThreeBridge4 ? !wide || bytes.Length!=Bridge3Length : wide ? prefix<0 : bytes.Length!=502) ||
                 ((order==PopOutOrder.TopRowSpeed2 || order==PopOutOrder.ReverseDepth4 || order==PopOutOrder.ReverseDepth4Force21 || order==PopOutOrder.ReverseDepth4Force23 || order==PopOutOrder.ReverseDepth4Force25 || order==PopOutOrder.ReverseDepth4Force28 || order==PopOutOrder.ReverseDepth5Force15 || order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force10) && prefix!=WideLengths.Length-1))
                 throw new IOException("Invalid supervised Pop Out specimen submission.");
             using (var sha=SHA256.Create())
             {
                 string digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
-                string approved=leftTopBridge4 ? LeftTopBridge4Hashes[leftTopPrefix] : leftBridge4 ? LeftBridge4Hash : bridge3 ? Bridge3Hash : order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
+                string approved=cardTwoLeft8 ? CardTwoLeft8Hashes[bridge6Prefix] : finalThreeBridge7 ? FinalThreeBridge7Hashes[bridge6Prefix] : finalThreeBridge6 ? FinalThreeBridge6Hashes[bridge6Prefix] : finalThreeBridge55 ? FinalThreeBridge55Hashes[leftTopPrefix] : finalThreeBridge5 ? FinalThreeBridge5Hashes[leftTopPrefix] : finalThreeBridge4 ? FinalThreeBridge4Hash : leftTopBridge4 ? LeftTopBridge4Hashes[leftTopPrefix] : leftBridge4 ? LeftBridge4Hash : bridge3 ? Bridge3Hash : order==PopOutOrder.TopRowSpeed2 ? TopRowSpeed2Hash :
                     ReverseDrawing(order) ? ReverseWideHashes[prefix] : wide ? WideHashes[prefix] : SpecimenHash;
                 if (digest!=approved)
                     throw new IOException("The contour does not match the approved Pop Out specimen.");
@@ -518,9 +572,15 @@ internal static class PortraitUsb
         try
         {
             if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide" ||
-                args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" || args[0]=="self-test-popout-wide-reverse-depth5-force10" || args[0]=="self-test-popout-wide-reverse-depth5-force12" || args[0]=="self-test-popout-wide-reverse-depth5-force15" || args[0]=="self-test-popout-wide-reverse-depth4-force28" || args[0]=="self-test-popout-wide-reverse-depth4-force25" || args[0]=="self-test-popout-wide-reverse-depth4-force23" || args[0]=="self-test-popout-wide-reverse-depth4-force21" || args[0]=="self-test-popout-wide-reverse-depth4" || args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
+                args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge7" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge6" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge55" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge5" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" || args[0]=="self-test-popout-wide-reverse-depth5-force10" || args[0]=="self-test-popout-wide-reverse-depth5-force12" || args[0]=="self-test-popout-wide-reverse-depth5-force15" || args[0]=="self-test-popout-wide-reverse-depth4-force28" || args[0]=="self-test-popout-wide-reverse-depth4-force25" || args[0]=="self-test-popout-wide-reverse-depth4-force23" || args[0]=="self-test-popout-wide-reverse-depth4-force21" || args[0]=="self-test-popout-wide-reverse-depth4" || args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
             {
-                var orderTest=args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 :
+                var orderTest=args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8" ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge7" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge6" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge55" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge5" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge4" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 :
+                    args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" ? PopOutOrder.ReverseDepth5Force12LeftBridge4 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" ? PopOutOrder.ReverseDepth5Force12Bridge3 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force10" ? PopOutOrder.ReverseDepth5Force10 :
@@ -569,7 +629,13 @@ internal static class PortraitUsb
             bool bridge3 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-bridge3-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-bridge3-cut");
             bool leftBridge4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-left-bridge4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-left-bridge4-cut");
             bool leftTopBridge4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-left-top-bridge4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-left-top-bridge4-cut");
-            var order= leftTopBridge4 ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 : leftBridge4 ? PopOutOrder.ReverseDepth5Force12LeftBridge4 : bridge3 ? PopOutOrder.ReverseDepth5Force12Bridge3 : force10 ? PopOutOrder.ReverseDepth5Force10 : force12 ? PopOutOrder.ReverseDepth5Force12 : force15 ? PopOutOrder.ReverseDepth5Force15 : force28 ? PopOutOrder.ReverseDepth4Force28 : force25 ? PopOutOrder.ReverseDepth4Force25 : force23 ? PopOutOrder.ReverseDepth4Force23 : force21 ? PopOutOrder.ReverseDepth4Force21 : depth4 ? PopOutOrder.ReverseDepth4 : speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
+            bool finalThreeBridge4 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge4-cut");
+            bool finalThreeBridge5 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge5-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge5-cut");
+            bool finalThreeBridge55 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge55-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge55-cut");
+            bool finalThreeBridge6 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge6-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge6-cut");
+            bool finalThreeBridge7 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge7-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge7-cut");
+            bool cardTwoLeft8 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-cut");
+            var order= cardTwoLeft8 ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 : finalThreeBridge7 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 : finalThreeBridge6 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 : finalThreeBridge55 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 : finalThreeBridge5 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 : finalThreeBridge4 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 : leftTopBridge4 ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 : leftBridge4 ? PopOutOrder.ReverseDepth5Force12LeftBridge4 : bridge3 ? PopOutOrder.ReverseDepth5Force12Bridge3 : force10 ? PopOutOrder.ReverseDepth5Force10 : force12 ? PopOutOrder.ReverseDepth5Force12 : force15 ? PopOutOrder.ReverseDepth5Force15 : force28 ? PopOutOrder.ReverseDepth4Force28 : force25 ? PopOutOrder.ReverseDepth4Force25 : force23 ? PopOutOrder.ReverseDepth4Force23 : force21 ? PopOutOrder.ReverseDepth4Force21 : depth4 ? PopOutOrder.ReverseDepth4 : speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
             bool wide = order!=PopOutOrder.Forward || (args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut"));
             bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
             if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])

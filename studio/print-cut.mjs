@@ -3,7 +3,7 @@ import {printCount,printPageRange} from './printing.mjs';
 import {PORTRAIT_PROTOCOL,isDeviceId,nativeTool} from './portrait4.mjs';
 import {CUT_PAPERS as PAPERS,REGISTRATION_PROFILES,portraitRegistration} from './cut-registration.mjs';
 import {MATLESS_POP_OUT,MATLESS_LETTER_PROOF,MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {KOALA_260_ORDER,POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
+import {CARD_TWO_LEFT8_ORDER,FINAL_THREE_BRIDGE7_ORDER,FINAL_THREE_BRIDGE6_ORDER,FINAL_THREE_BRIDGE55_ORDER,FINAL_THREE_BRIDGE5_ORDER,KOALA_260_ORDER,POP_OUT_PROFILE,WIDE_POP_OUT_PROFILE,widePopOutProfile,compilePopOutPaths} from './portrait4-popout.mjs';
 
 export const SCHEMA = 1;
 export const PRESETS = Object.freeze({authentic:[63,88,2.5],traditional:[63.5,88.9,3]});
@@ -379,9 +379,28 @@ const reverseArtworkHashes=[
 
 const koala260Hashes=["9e823b6c4fc8d3a4ee21d1c3fa548b7032771ab21d07c8e4ee7f5b734738ceb1","ecdbbe9ca1b06a1cdd5247974e9bda3aac010675af888cc4148b44f1a781dedf","900eeff6aefc61b2b4b6ca868b6472beeb426eba494a250c8335bfca17042872","ff8ecdec52076ff22c05df1757c6cdfd355ad9fdd35af360db81ef073ec81f3a","b92a68c49e7cbb7be5c84619e54d9c3347d3d69340a4ae5f4220b2af20606f39","2a823e3e0a83b39777a9cf39812bcb71c12e4c302fc07e444edae97490127162","092ec98372fc10b916a7547cbfcff347e0dcc7e1b1fff24848fa31be878a6561"];
 
+const koala260Bridge5Hashes=["ba3a35f6d04c4a9786fa73a00eca05dcc907e8dacfb6e61de032e2128cf9e299", "702cd7bc88094734c56fc402d48c33d13fd8ccac173e21d5a2f28d8558be3cd0", "8063e42e3db3eb16b962840852d15b885bce92dac68cf728ea2ba40289c2313d", "1368a95e259d592303822653b1f0f033daf1bb9d2fc1aecb2bdadfe5fe2b62bc", "b7d700d701c88a32dcab1f71f039bede692e3662fd3ce8b0a5819ebeb225ef4c", "94c4b75f9893a9fa1c52d94f7df136c07d3364a90bb2902defa938c3e96699c7", "10d7beb89c85314c4e2033ff4da3e9bed6a85f6f469f65d7900e261091a171fe"];
+
+const koala260Bridge55Hashes=["2f4f8395449709310f0c369d02efcdbf5881ad4032e6e291166784e0b8af55ec", "1258d7c8dc5b81fdefa64fd9187afee38212958206a58258d58dd64c79c7695c", "311ca8bbe52c90e2d6bef402782c574d70c591cb1acb342b8ed345e72ecb3f20", "d1bbef9976c1cce1b06c4dd66050525fda7dcea6785a7e1f5f9f4fe7cc979070", "fad6f635a9ad4893f5cd85c9e3eb9b35917afe4d6056c43e33249e40c8e315be", "a9385afa83920ecb5b7a131a979b76fb9f36e9c9e4842d1a774beb86dff94d1f", "92d8ee91367903141e88c69217d6baf55185a01ded5c60472b26be6ae5b77715"];
+
+const koala260Bridge6Hashes=["8d299b90ae40dcb01c9b80c7cf257dabcf614a453122fd2aa0e53000b955b986", "f142f692281d1925d3f6631302d377e69ba6bf1520d22aaa18e0bd9aac818407", "e634956dc3bf39fd13f0f6e832efee2800c1208ce23a998fb4e234b82df782fa", "91fb3b3c977049fb35e957badae3eabe4d4ac33e8f8bf10af028c9cb9fa92a17", "8408b0756e9917b30f369cc1981058191c7cac6be4aa9f9f1b337abfcd046155", "a7889b53ce19e6fe38a56420742accbc8681974215bda6aaccc6258fa1e26e99", "38cd68ae28384025a8ffba5966f73b5caf72b2dd558e84e3cdac619fac4f043e"];
+
+const koala260Bridge7Hashes=["6ed51c1253f0313ebef43718ec296532ac3030c944cead20b734d3b78845d74e", "d998f7ca576df74404107e6ee77c4077a5b46086e90bbad4f5ba73884cd5b0e8", "3df90348ead4f42410a7aa6fbb20306ec51ac9c389fe16a588b11972f4eb9d7f", "9c86d89f8dbc9d5765c7ba62cc51b127b08d299336155e41b23cb297b1006707", "dd7317b3135ac61a5f455b767b32521a935d7888bd04f9d3049683cfd1a94eae", "f0d1c4e9b9a1662337cc36d9f6e5704344750751c141f07ddef2aeb470904793", "c3dcfde0e36dd21b47c5a2dab93aeb1ae0afe23bbdfac4743c030fcf558c385d"];
+
+const koala260Left8Hashes=["6ed51c1253f0313ebef43718ec296532ac3030c944cead20b734d3b78845d74e", "7c6892b71c7afff87e120961b3b07144523b0824a51680e4e9276a671b0ccb6c", "fc69672c2a825cfba5cd84af10d3320c7203bc7c8150de8abe7ad611b68a2287", "3b1d1e91f22aa092440d2617bea52ac696a97fa5a193306a135e89958af34183", "ad5603a6d920a0e0e519c6a3b70d65edcc3eb7d12a2b40dcde6995afbbf92b26", "f9a183a25de0b5dec963355fc8e229a6a8c1dd84c31993a37b0dc98245613803", "943c65270968e467449c7672aaf1cfcdbfde4c2e777da48e1d620fff6dd3b09f"];
+export const KOALA_260_REVISION=6;
+
 export function artworkOrder(plan){
-  return plan.artwork_production&&plan.material_profile?.id==='koala-260'&&plan.material_profile.revision===1
-    ?KOALA_260_ORDER:'reverse';
+  if(!plan.artwork_production||plan.material_profile?.id!=='koala-260')return 'reverse';
+  switch(plan.material_profile.revision){
+    case 1:return KOALA_260_ORDER;
+    case 2:return FINAL_THREE_BRIDGE5_ORDER;
+    case 3:return FINAL_THREE_BRIDGE55_ORDER;
+    case 4:return FINAL_THREE_BRIDGE6_ORDER;
+    case 5:return FINAL_THREE_BRIDGE7_ORDER;
+    case 6:return CARD_TWO_LEFT8_ORDER;
+    default:throw Error('Unknown saved Koala 260 profile revision.');
+  }
 }
 
 export function makeWidePopOutJob(plan,number,device,{reverse=false,order=reverse?'reverse':'forward'}={}){
@@ -414,7 +433,13 @@ export function makeWidePopOutJob(plan,number,device,{reverse=false,order=revers
     paths:ordered.map(trim=>cutPolyline(trim,2.5).map(([x,y])=>[Math.round((y-reg.top)*20),Math.round((x-reg.left)*20)]))};
   if(artwork){
     const hash=createHash('sha256').update(Buffer.concat(compilePopOutPaths(job.paths,profile))).digest('hex');
-    if(hash!==(order===KOALA_260_ORDER?koala260Hashes:reverseArtworkHashes)[count-1])
+    const hashes=order===CARD_TWO_LEFT8_ORDER?koala260Left8Hashes:
+      order===FINAL_THREE_BRIDGE7_ORDER?koala260Bridge7Hashes:
+      order===FINAL_THREE_BRIDGE6_ORDER?koala260Bridge6Hashes:
+      order===FINAL_THREE_BRIDGE55_ORDER?koala260Bridge55Hashes:
+      order===FINAL_THREE_BRIDGE5_ORDER?koala260Bridge5Hashes:
+      order===KOALA_260_ORDER?koala260Hashes:reverseArtworkHashes;
+    if(hash!==hashes[count-1])
       throw Error('The artwork sheet must reproduce the historical reverse-order cut exactly.');
   }
   return job;
@@ -564,7 +589,7 @@ export function planCut(input,entries,records=[],{allowAlternative=false,popOutS
   const layoutProfile=REGISTRATION_PROFILES.find(p=>p.inset===c.inset&&p.arm===c.arm&&p.stroke===c.stroke);
   const nativeProfile=portraitRegistration(g.registration,c.paper);
   return {schema:SCHEMA,mode:'cut',settings,selection,signature:artwork?fingerprint({signature,compensation}):signature,
-    ...(materialId?{material_profile:{id:materialId,revision:1}}:{}),
+    ...(materialId?{material_profile:{id:materialId,revision:materialId==='koala-260'?KOALA_260_REVISION:1}}:{}),
     ...(artwork?{artwork_trial:true,compensation}:{}),...(artworkProduction?{artwork_production:true}:{}),
     validation:g.proof?null:validation,stale,capacity,custom_placements,
     slots,unavailable,requested_capacity:Number.isFinite(target)?target:null,maximum_trial:maximumTrial,

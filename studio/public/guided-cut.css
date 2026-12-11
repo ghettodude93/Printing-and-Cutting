@@ -26,3 +26,9 @@
 .guided-hardware strong{margin-left:5px;color:var(--ink)}
 .guided-sheet-action{padding:16px;border:1px solid var(--line);border-radius:6px;align-self:start}
 @media(max-width:820px){.guided-preview-grid{grid-template-columns:1fr}.guided-sheet-action{grid-row:1}}
+
+.bridge-settings-table{width:100%;border-collapse:collapse;margin:12px 0 8px;font-variant-numeric:tabular-nums;font-size:.9em}
+.bridge-settings-table caption{text-align:left;font-weight:700;padding:0 0 8px}
+.bridge-settings-table th,.bridge-settings-table td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:center}
+.bridge-settings-table th:first-child{text-align:left}
+.bridge-settings-table tbody th span{font-weight:400;margin-left:6px}

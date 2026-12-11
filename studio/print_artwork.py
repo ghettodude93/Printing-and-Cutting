@@ -2,7 +2,7 @@
 from math import floor
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 
 TARGET_MM = 2.0
@@ -35,8 +35,79 @@ def black_border(image):
     return tuple(np.median(medians, axis=0).astype(int).tolist())
 
 
+def near_white(rgb):
+    return (rgb.min(axis=-1) >= 215) & (np.ptp(rgb, axis=-1) <= 32)
+
+
+def opaque_white_corners(image, radius_px):
+    """Flag bright opaque corner patches whose intended color is ambiguous."""
+    pixels = np.asarray(image.convert('RGBA'))
+    depth = max(1, int(radius_px))
+    for sy, sx in ((1,1), (-1,1), (1,-1), (-1,-1)):
+        corner = pixels[::sy, ::sx][:depth, :depth]
+        if np.all(corner[:2, :2, 3] == 255) and np.all(near_white(corner[:2, :2, :3])):
+            inner = corner[-max(1,depth//3):, -max(1,depth//3):, :3]
+            if not np.all(near_white(inner)):
+                return True
+    return False
+
+
+def fill_transparent_corners(image, radius_px):
+    """Extend nearby opaque artwork into edge-connected transparency at each corner."""
+    if image.mode != 'RGBA':
+        return image
+    pixels = np.array(image)
+    extent = min(int(np.ceil(1.5 * radius_px)), min(image.size) // 2)
+    rim_depth = max(2, int(np.ceil(radius_px * .16)))
+    for flip_y, flip_x in ((False, False), (True, False), (False, True), (True, True)):
+        corner = pixels[::-1 if flip_y else 1, ::-1 if flip_x else 1][:extent, :extent]
+        if not extent or corner[0, 0, 3] == 255:
+            continue
+        # Along each inward diagonal, use the first opaque pixel. Stop at the
+        # opaque boundary so transparent detail elsewhere in the face is left alone.
+        repaired_rim = np.zeros(corner.shape[:2], dtype=bool)
+        for offset in range(1 - extent, extent):
+            steps = np.arange(extent - abs(offset))
+            y, x = steps + max(0, offset), steps + max(0, -offset)
+            diagonal = corner[y, x]
+            valid = np.flatnonzero(diagonal[:, 3] == 255)
+            if not valid.size or not valid[0]:
+                continue
+            edge = valid[0]
+            # A pale matte can remain in partial alpha and even in the first
+            # opaque pixels. Require a narrow, visible pale band and darker
+            # opaque artwork just inside it. Broad white borders stay white.
+            start = max(0, edge - rim_depth)
+            stop = min(len(diagonal), edge + rim_depth + 1)
+            band = diagonal[start:stop]
+            pale = near_white(band[:, :3]) & (band[:, 3] >= 24)
+            candidates = np.flatnonzero((band[:, 3] == 255) & (band[:, :3].max(axis=1) <= 210))
+            if np.any(pale[:edge-start+1]) and candidates.size:
+                donor = start + candidates[0]
+                if donor >= edge and not np.any(pale[donor-start:]):
+                    corner[y[:donor], x[:donor], :3] = diagonal[donor, :3]
+                    corner[y[:donor], x[:donor], 3] = 255
+                    repaired_rim[y[:donor], x[:donor]] = True
+                    continue
+            alpha = diagonal[:edge, 3:4].astype(np.uint16)
+            color = diagonal[edge, :3].astype(np.uint16)
+            corner[y[:edge], x[:edge], :3] = (diagonal[:edge, :3] * alpha + color * (255-alpha) + 127) // 255
+            corner[y[:edge], x[:edge], 3] = 255
+        if np.any(repaired_rim):
+            # Smooth donor-to-donor bands only in the repaired region.
+            smooth = Image.fromarray(corner[:, :, :3]).filter(ImageFilter.GaussianBlur(max(1, radius_px / 16)))
+            corner[:, :, :3][repaired_rim] = np.asarray(smooth)[repaired_rim]
+    repaired = Image.fromarray(pixels)
+    flattened = Image.new('RGB', repaired.size, 'white')
+    flattened.paste(repaired, mask=repaired.getchannel('A'))
+    return flattened
+
+
 def prepare_artwork(image, size, bleed, options, radius, ppi):
     # Fit the whole source, filling any aspect-ratio padding with its edge colors.
+    if image.mode == 'RGBA':
+        scale = min(target / actual for target, actual in zip(size, image.size))
+        image = fill_transparent_corners(image, radius * ppi / (25.4 * scale) if options['method'] != 'off' else 0)
     image = ImageOps.contain(image, size, method=Image.Resampling.LANCZOS)
     x, y = (target - actual for target, actual in zip(size, image.size))
     if x or y:

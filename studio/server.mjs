@@ -17,7 +17,7 @@ import { JobQueue, inside, codexStatus } from './runner.mjs';
 import { parseDecklist, exportDecklist } from './decklist.mjs';
 import {MetadataLookup} from './metadata.mjs';
 import {planPrint,printEntries,printCount} from './printing.mjs';
-import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob,makeWidePopOutJob,artworkOrder} from './print-cut.mjs';
+import {planCut,fingerprint,simulationJob,checkPopOutSheetPaths,makePopOutSpecimenJob,makeWidePopOutJob,artworkOrder,KOALA_260_REVISION} from './print-cut.mjs';
 import {Production,artifactHash,requireLocalProduction} from './production.mjs';
 import {makeNativeJob,windowsPortrait} from './portrait4.mjs';
 import {isMatless,MATLESS_PROTOCOL_PENDING} from './cut-media.mjs';
@@ -25,7 +25,7 @@ import {pythonExecutable} from './python-runtime.mjs';
 import {windowsPrinters,windowsPrint,windowsPrintPreview,captureWindowsPrinter,windowsPrintJob} from './windows-printers.mjs';
 import {ProductionSettings} from './production-settings.mjs';
 import {Calibration,isPopOutCalibration} from './calibration.mjs';
-import {WIDE_POP_OUT_PROFILE,savedPopOutOrder} from './portrait4-popout.mjs';
+import {WIDE_POP_OUT_PROFILE,savedPopOutOrder,artworkBridgeRows} from './portrait4-popout.mjs';
 import {SpoolJobs} from './spool-jobs.mjs';
 import {ArtworkLibrary} from './artwork-library.mjs';import {ART_UPLOAD_BODY_LIMIT} from './uploaded-art.mjs';
 import {ArtStyles} from './art-styles.mjs';
@@ -341,7 +341,9 @@ export function createStudio(options = {}) {
         if(req.method==='POST')requireLocalProduction(req,url.origin,publicMode);
         if(parts.length===3&&req.method==='POST'&&['preferences','preferences-save','preferences-import','trust','blade-test','blade-observed','hardware','capture-driver','diagnostics'].includes(action)){
           const request=await body(req,80000);
-          if(action==='preferences')return send(res,200,preferences.read());
+          if(action==='preferences')return send(res,200,{...preferences.read(),artworkBridges:{
+            'koala-260':artworkBridgeRows(artworkOrder({artwork_production:true,material_profile:{id:'koala-260',revision:KOALA_260_REVISION}})),
+            'koala-matless':artworkBridgeRows('reverse')}});
           if(action==='preferences-save')return send(res,200,preferences.update(request));
           if(action==='preferences-import')return send(res,200,preferences.migrate(request));
           if(action==='trust')return send(res,200,production.trustCutter(request));
@@ -443,6 +445,11 @@ export function createStudio(options = {}) {
           preferences.saveDriverPreset('koala-matless',queue,data);
           return send(res,200,{saved:true});
         }
+        if(action==='remove-artwork-history'&&parts.length===4&&req.method==='POST'){
+          const request=await body(req);
+          if(request.confirm!==true||spool.active)throw new HttpError(409,'Confirm removal when print submission is idle.');
+          return send(res,200,production.removeArtworkHistory(batchId));
+        }
         if(action==='batch'&&parts.length===4&&req.method==='GET'){
           const batch=production.detail(batchId),{saved}=await checkedCutExport(batchId,await savedPrintExport(batchId));
           const matless=isMatless(saved.plan);
@@ -466,7 +473,7 @@ export function createStudio(options = {}) {
               artworkPrinter=preferencesNow.queue;
           }
           return send(res,200,{...batch,sheets,calibrationKind,matless,artworkTrial,artworkProduction,artworkPrinter,cardCount:saved.plan.count,
-            artwork:saved.artwork,directPrint,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
+            artwork:saved.artwork,artworkBridges:artworkTrial?artworkBridgeRows(batch.popOutOrder):undefined,artworkBleedMm:saved.plan.compensation?.bleed_mm??null,directPrint,...printDownloadInfo(batchId,saved),nativeBench:(batch.nativeBench||authorized)&&!publicMode,
             nativeConfigured,popOutSpecimen,popOutBench:popOutSpecimen&&Boolean(production.popOutBench)&&!publicMode,
             requiresBladeCheck:saved.plan.settings.native?.depth!==undefined&&!trusted?.bladeChecked,
             nativeValidated:nativeConfigured&&production.validations().some(r=>r.native===true&&r.signature===saved.plan.signature)});
@@ -720,6 +727,43 @@ export function createStudio(options = {}) {
         if(!action && req.method==='GET')return send(res,200,deck);
         if(!action && req.method==='PATCH'){const data=await body(req);if(data.frame_set_id!==undefined)frames.snapshot(data.frame_set_id);const result=store.updateDeck(deckId,data);notify();return send(res,200,result);}
         if(action==='duplicate' && req.method==='POST'){const result=store.duplicate(deckId);artStyles.copyDeckReferences(deckId,result.id);notify();return send(res,201,result);}
+        if(action==='token-search'&&req.method==='GET'){
+          return send(res,200,await official.searchTokens(url.searchParams.get('name'),{page:Number(url.searchParams.get('page')||1)}));
+        }
+        if(action==='tokens'&&req.method==='POST'){
+          if(deck.archived)throw new HttpError(400,'Restore this deck before adding tokens.');
+          const data=await body(req,ART_UPLOAD_BODY_LIMIT);
+          if(data.art_image){
+            const name=data.name,quantity=Number(data.quantity),type_line=data.type_line;
+            const cardId=store.addCard(deckId,{name,quantity,section:'tokens',
+              token_spec:{name,type_line,power:data.power,toughness:data.toughness}},{separate:true});
+            try{await artworkLibrary.upload(cardId,{art_images:[data.art_image],mode:'direct'});}
+            catch(error){store.removeCard(cardId);throw error;}
+            notify();return send(res,201,{ids:[cardId],added:1,updated:0});
+          }
+          let cards;
+          if(data.printing_id){
+            const card=await official.printing(data.printing_id);
+            if(!/\btoken\b/i.test(card.type_line||''))throw new HttpError(400,'Choose a token printing.');
+            cards=[{name:card.name,quantity:Number(data.quantity),printing:{set:card.set,collector_number:card.collector_number}}];
+          }else{
+            cards=parsed(data.decklist??'');
+            if(!cards.length)throw new HttpError(400,'Enter at least one token.');
+            const resolved=new Map();
+            for(const row of cards)if(!row.printing){
+              if(!resolved.has(row.name)){
+                const match=await official.searchTokens(row.name,{exact:true});
+                if(match.cards.length!==1||match.has_more)throw new HttpError(400,
+                  'Choose an exact printing for '+row.name+' in Scryfall search or specify its set and collector number.');
+                resolved.set(row.name,match.cards[0]);
+              }
+              const card=resolved.get(row.name);
+              row.printing={set:card.set,collector_number:card.collector_number};
+            }
+          }
+          const result=store.transaction(()=>store.importCards(deckId,cards.map(row=>({...row,section:'tokens'})),{deduplicate:false}));
+          notify();return send(res,201,result);
+        }
         if(action==='cards' && req.method==='POST'){
           const data=await body(req),cards=data.decklist!=null?parsed(data.decklist):[data];
           const result=store.transaction(()=>store.importCards(deckId,cards,{deduplicate:data.deduplicate!==false}));

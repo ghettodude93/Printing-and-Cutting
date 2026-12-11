@@ -1,3 +1,4 @@
+import {bridgeTable} from './production-settings.js';
 const path='/api/production/';
 const post=(api,url,body={})=>api(url,{method:'POST',body});
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -16,10 +17,14 @@ const stageFor=({state,native_mode})=>{
   if(['native-registered','native-cutting'].includes(state))return 2;
   return 3;
 };
+const canPrint=sheet=>['export-ready','reprinted'].includes(sheet.state);
+const remainingToPrint=(batch,number)=>batch.sheets.filter(sheet=>
+  sheet.number>=number&&canPrint(sheet)&&!sheet.printed_front);
+const remainingToRetry=(batch,number)=>batch.sheets.filter(sheet=>sheet.number>number&&canPrint(sheet));
 const moving=sheet=>['native-registering','native-cutting'].includes(sheet?.state);
 const button=(action,label,primary=false)=>`<button type="button" class="button${primary?' primary':''}" data-guided-action="${action}">${label}</button>`;
 
-export async function prepareGuidedSheet(api,{deckId,cardIds,items}={}){
+export async function prepareGuidedSheet(api,{deckId,cardIds,items,tokensOnly=false,includeTokens=true,tokenQuantities}={}){
   const count=deckId?cardIds?.length:items?.reduce((total,item)=>total+item.quantity,0);
   if((!deckId||cardIds)&&(!Number.isInteger(count)||count<1||count>1000))
     throw Error('Select 1–1,000 cards for Print & Cut.');
@@ -37,7 +42,7 @@ export async function prepareGuidedSheet(api,{deckId,cardIds,items}={}){
     cut_material:saved.materials?.[material]?.cut_material??'Koala double-sided glossy inkjet cardstock',
     cut_printer:printer.name,
     cut_printer_settings:JSON.stringify([printer.driver,'Epson Premium Photo Paper Glossy','high','color',false,100,false,preset??null]),
-    ...(deckId?{card_ids:cardIds,quantities:true,include_tokens:false}:{items:items.map(({id,quantity})=>({id,quantity}))}),
+    ...(deckId?{card_ids:cardIds,quantities:true,include_tokens:tokensOnly||includeTokens,print_tokens_only:tokensOnly,token_quantities:tokenQuantities}:{items:items.map(({id,quantity})=>({id,quantity}))}),
   };
   const base=deckId?'/api/decks/'+encodeURIComponent(deckId)+'/':'/api/print/';
   const pdf=await post(api,base+(deckId?'print.pdf':'pdf'),settings);
@@ -50,7 +55,8 @@ export class GuidedCutPage{
     this.batchRead=0;
     this.click=event=>{
       const control=event.target.closest('[data-guided-action]');
-      if(control)this.run(control.dataset.guidedAction);
+      if(control?.dataset.guidedAction==='delete-saved')this.deleteSaved(control.dataset.batch);
+      else if(control)this.run(control.dataset.guidedAction);
     };
     this.previewError=event=>{
       if(!event.target.matches?.('.guided-pdf'))return;
@@ -115,10 +121,21 @@ export class GuidedCutPage{
     },1200);
   }
 
+  async deleteSaved(id){
+    const job=this.batches?.find(batch=>batch.id===id);
+    if(this.disposed||this.busy||!job||!this.confirm(`Delete the saved job “${job.label}” (${id.slice(0,8)}) from All sheets?`))return;
+    this.busy='Removing saved job…';this.error='';this.render();
+    try{this.batches=await post(this.api,path+'remove-artwork-history/'+encodeURIComponent(id),{confirm:true});}
+    catch(error){this.error=error.message;}
+    finally{this.busy='';this.render();}
+  }
+
   render(){
     if(this.disposed)return;
-    const history=this.batches?.map(b=>`<a class="guided-saved" href="#print-cut/${escape(b.id)}">
-      <strong>${escape(b.label)}</strong><span>${escape(statusLabels[b.state]??b.state)} · ${escape(b.id.slice(0,8))}</span></a>`).join('');
+    this.bridgeSettingsOpen=this.root.querySelector('[data-batch-bridge-settings]')?.open??false;
+    const history=this.batches?.map(b=>`<div class="guided-saved"><a href="#print-cut/${escape(b.id)}">
+      <strong>${escape(b.label)}</strong> <span>${escape(statusLabels[b.state]??b.state)} · ${escape(b.id.slice(0,8))}</span></a>
+      <button class="button small" data-guided-action="delete-saved" data-batch="${escape(b.id)}" aria-label="Delete ${escape(b.label)} (${escape(b.id.slice(0,8))})">Delete</button></div>`).join('');
     const hero=`<header class="guided-heading"><div><h1>Print &amp; Cut</h1>
       <p>Seven full-size cards on one Letter sheet.</p></div>${this.batchId?'<a class="button" href="#print-cut">All sheets</a>':''}</header>`;
     const settings=`<details class="guided-details"><summary>Saved setup</summary>
@@ -154,12 +171,19 @@ export class GuidedCutPage{
       ${number<total&&!active?button('next','Next sheet'):''}</div>`:'';
     const pdfLink=pdf?`<a class="text-button" href="${escape(pdf)}" target="_blank" rel="noopener">Open printable PDF</a>`:'';
     const physicalLabel=total>1?`Match the printed footer to sheet ${number} of ${total}, job ${escape(batch.id.slice(0,8))}.`:'Use the printed sheet from this preview.';
-    const printable=['export-ready','reprinted'].includes(state);
-    const awaitingPrint=batch.sheets.filter(s=>['export-ready','reprinted'].includes(s.state)&&!s.printed_front);
+    const printBleed=batch.artworkBleedMm===null?'Legacy artwork bleed':`${batch.artworkBleedMm} mm artwork bleed`;
+    const bridgeNote=batch.popOutOrder==='reverse-depth5-force12-card-two-left8'
+      ?'Koala 260 GSM · card 2 left bridge 8 mm':batch.popOutOrder==='reverse-depth5-force12-final-three-bridge7'
+      ?'Koala 260 GSM · 7 mm bridges on cards 1–3':batch.popOutOrder==='reverse-depth5-force12-final-three-bridge6'
+      ?'Koala 260 GSM · 6 mm bridges on cards 1–3':batch.popOutOrder==='reverse-depth5-force12-final-three-bridge55'
+      ?'Koala 260 GSM · 5.5 mm bridges on cards 1–3':'Earlier cut profile';
+    const art=batch.artwork?.by_page?.[sheet.front]??batch.artwork;
+    const review=art?.corner_review?.map(position=>sheet.cards[position-1]).filter(Boolean)??[];
+    const printable=canPrint(sheet);
+    const awaitingPrint=remainingToPrint(batch,number);
     const sent=sheet.printed_front==='submitted';
     const printed=sent||state==='printed-confirmed';
     const readyToCut=printed&&(printable||state==='printed-confirmed');
-    const previousDone=batch.sheets.filter(s=>s.number<number).every(s=>['completed-operator','skipped'].includes(s.state));
     let action='';
     if(moving(sheet)){
       action=`<h2>${state==='native-cutting'?'Cutting':'Registering'}</h2>
@@ -178,36 +202,55 @@ export class GuidedCutPage{
     }else if(state==='inspection-required'){
       action=sheet.native_status==='registration-failed'?
         `<h2>Registration unsuccessful</h2><p>Check that all three marks are visible and the matching sheet is loaded straight.</p>${button('retry-registration','Prepare to retry',true)}`:
-        '<h2>Inspect the sheet</h2><p>Check the Portrait 4 and remove the interrupted sheet before continuing.</p>';
+        sheet.retry_before_cut?
+          `<h2>Interrupted before cutting</h2><p>Once the Portrait 4 is idle and connected, check that this sheet has no blade marks and is loaded in the correct orientation.</p>${button('retry-registration','Retry this sheet',true)}`:
+          '<h2>Inspect the sheet</h2><p>Check the Portrait 4 and remove the interrupted sheet before continuing.</p>';
       action+=button('skip','Skip inspected sheet');
     }else if(readyToCut){
       const atCutter=batch.popOutBench&&hardware.cutter==='ready';
       action=`<h2>${sent?'Sent to the Epson':'Ready to cut'}</h2><p>${physicalLabel} Load it face up at the left guide, black square upper left, without a mat. Fit the AutoBlade and clear the feed path.</p>
-        ${previousDone?(atCutter?button('cut','Cut',true):
-          `<p>Close Silhouette Studio and check the empty cutter before loading.</p>${button('hardware','Check cutter',true)}`):
-          '<p>Finish the preceding sheets before cutting this one.</p>'}
-        ${sent?'<details class="guided-details"><summary>Sheet didn’t print?</summary><p>Check the printer queue and paper before printing again.</p>'+button('retry-print','Print again')+'</details>':''}`;
+        ${atCutter?button('cut','Cut',true):
+          `<p>Close Silhouette Studio and check the empty cutter before loading.</p>${button('hardware','Check cutter',true)}`}`;
     }else if(printable){
       const uncertain=!!sheet.printed_front;
       action=`<h2>${uncertain?'Check the print queue':'Ready to print'}</h2>
         ${uncertain?'<p>Check for a printed sheet or a waiting job before trying again.</p>':'<p>Load Letter glossy cardstock in the Epson.</p>'}
-        ${batch.artworkPrinter?(hardware.printer&&!printerFault?button(uncertain?'retry-print':'print',uncertain?'Print again':'Print',true):button('hardware','Check printer',true)):
+        ${batch.artworkPrinter?(hardware.printer&&!printerFault?(uncertain?'':button('print','Print',true)):button('hardware','Check printer',true)):
           `<p>Choose your saved glossy preset in the Epson dialog once. Card Studio will keep it for future jobs.</p>
           ${hardware.printer?button('printer-setup','Set up printing',true):button('hardware','Check printer',true)}`}
-        ${batch.artworkPrinter&&hardware.printer&&!printerFault&&awaitingPrint.length>1&&sheet===awaitingPrint[0]?
-          button('print-remaining',`Print remaining ${awaitingPrint.length} sheets`):''}
         ${!batch.artworkPrinter||uncertain?button('printed','I have this printed sheet'):''}`;
     }else action='<h2>Check this sheet in Print studio</h2>';
+    if(batch.artworkPrinter&&hardware.printer&&!printerFault&&awaitingPrint.length){
+      const count=awaitingPrint.length;
+      action+=`<div class="guided-actions">${button('print-remaining',count===1?
+        `Print remaining sheet ${awaitingPrint[0].number}`:`Print remaining ${count} sheets`)}</div>`;
+    }
+    const laterSheets=remainingToRetry(batch,number);
+    if(batch.artworkPrinter&&hardware.printer&&!printerFault&&
+      (printable&&sheet.printed_front||laterSheets.some(item=>item.printed_front))){
+      action+=`<details class="guided-details"><summary>Print again</summary>
+        <p>Open this on the last sheet that printed successfully to resume with the following sheets.</p>
+        ${printable&&sheet.printed_front?button('retry-print','Print this sheet again'):''}
+        ${laterSheets.length?button('retry-remaining','Print remaining sheets again'):''}
+      </details>`;
+    }
     return `<section class="guided-panel"><div class="guided-job"><strong>${escape(batch.label)}</strong>
       <span>${batch.cardCount} cards · ${total} ${total===1?'sheet':'sheets'}</span></div>
+      <p class="field-hint">${escape(bridgeNote)} · ${escape(printBleed)}</p>
       <div class="guided-hardware"><span>Epson ET-2900 <strong>${printer}</strong></span>
       <span>Portrait 4 <strong>${state==='native-cutting'?'Cutting':state==='native-registering'?'Registering':cutter}</strong></span></div>
       <div class="guided-preview-grid"><div><h3>Sheet ${number} of ${total} <small>· ${sheet.cards.length} cards</small></h3>
       ${pdf?`<img class="guided-pdf" width="1020" height="1320" alt="Printable sheet ${number}" src="${escape(pdf)}&amp;preview=1">
         <p hidden>Preview unavailable. Open the printable PDF to review this sheet.</p>`:''}
-      ${pdfLink}${nav}<details class="guided-details"><summary>Cards on this sheet</summary>
+      ${pdfLink}
+      ${review.length?`<p class="field-hint">Review white corners in the PDF for ${escape(review.join(', '))}.</p>`:''}
+      ${nav}<details class="guided-details"><summary>Cards on this sheet</summary>
       <ol>${sheet.cards.map(name=>`<li>${escape(name)}</li>`).join('')}</ol></details></div><div class="guided-sheet-action">${action}</div></div>
-      <a class="text-button" href="#settings">Advanced settings</a></section>`;
+      <details class="guided-details" data-batch-bridge-settings ${this.bridgeSettingsOpen?'open':''}>
+        <summary>Advanced settings</summary>
+        ${bridgeTable(batch.artworkBridges?.slice(0,sheet.cards.length),sheet.cards)}
+        <a class="text-button" href="#settings">Open global settings</a>
+      </details></section>`;
   }
 
   batchPanel(){
@@ -260,12 +303,17 @@ export class GuidedCutPage{
     if(this.disposed||this.busy)return;
     const {batch,sheet,api}=this;
     const state=sheet?.state;
+    const bulkPrint=['print-remaining','retry-remaining'].includes(action);
+    const remaining=bulkPrint&&batch?.artworkProduction
+      ?(action==='retry-remaining'?remainingToRetry:remainingToPrint)(batch,sheet.number):[];
+    if(bulkPrint&&!remaining.length)return;
     const route=step=>path+step+'/'+this.batchId+'/'+sheet.number;
     const update=action=>post(api,route('sheet'),{action,confirm:true});
     const scanSettings={confirm:true,matlessSetup:true};
     const prompts={
       print:'Print one copy on the loaded glossy Letter cardstock?',
-      'print-remaining':'Print all remaining unsubmitted sheets on the gloss Letter cardstock loaded in the Epson?',
+      'print-remaining':`Print sheets ${remaining.map(item=>item.number).join(', ')} on the glossy Letter cardstock loaded in the Epson?`,
+      'retry-remaining':`Print sheets ${remaining.map(item=>item.number).join(', ')}? Confirm none printed and no copies are waiting in the Epson queue.`,
       'retry-print':'Confirm the previous copy did not print and the Windows queue is clear. Print one new copy?',
       check:'Confirm the Portrait 4 is empty before checking its USB connection.',
       'check-again':'Unload the sheet before rechecking USB. You will need to register the sheet again.',
@@ -281,6 +329,7 @@ export class GuidedCutPage{
     const notes=this.root.querySelector('[data-guided-notes]')?.value??'';
     const labels={prepare:'Preparing the compensated sheet…',print:'Sending one copy to the Epson…',
       'print-remaining':'Sending the remaining sheets to the Epson…',
+      'retry-remaining':'Resubmitting the remaining sheets to the Epson…',
       'printer-setup':'Choose your saved glossy preset in the Epson window…',
       check:'Checking the Portrait 4…','check-again':'Checking the Portrait 4…',scan:'Starting registration…',cut:'Starting the cut…'};
     clearTimeout(this.timer);
@@ -303,11 +352,11 @@ export class GuidedCutPage{
         const result=await post(api,path+'artwork-printer',{confirm:true,batch:batch.id});
         if(result.saved)await this.checkHardware();
       }
-      else if(action==='print-remaining'){
-        for(const next of batch.sheets){
+      else if(bulkPrint){
+        for(const next of remaining){
           if(this.disposed)break;
-          if(!['export-ready','reprinted'].includes(next.state)||next.printed_front)continue;
-          await post(api,path+'print/'+batch.id+'/'+next.number,{side:'front',confirm:true});
+          await post(api,path+'print/'+batch.id+'/'+next.number,{side:'front',confirm:true,
+            confirmRetry:action==='retry-remaining'&&!!next.printed_front});
         }
       }
       else if(action==='print'||action==='retry-print'){
@@ -335,7 +384,10 @@ export class GuidedCutPage{
           await post(api,route('native'),{...scanSettings,mode:'trial',manualDepth:true,wideClearance:true});
         }
       }else if(action==='stop')await post(api,route('native-cancel'),{confirm:true});
-      else if(action==='retry-registration')await post(api,route('artwork-retry-registration'),{confirm:true});
+      else if(action==='retry-registration'){
+        if(sheet.retry_before_cut&&!window.confirm('Is the cutter idle and connected, and is this correctly loaded sheet free of blade marks?'))return;
+        await post(api,route('artwork-retry-registration'),{confirm:true,uncut:sheet.retry_before_cut===true});
+      }
       else if(action==='skip'){
         await post(api,route('artwork-skip'),{confirm:true});
         if(sheet.number<batch.sheets.length)this.number=sheet.number+1;

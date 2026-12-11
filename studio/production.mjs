@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {fingerprint,trialEvidence} from './print-cut.mjs';
 import {isDeviceId,PORTRAIT_PROTOCOL} from './portrait4.mjs';
 import {MATLESS_PROTOCOL_PENDING,isMatless} from './cut-media.mjs';
-import {POP_OUT_PROFILE,isArtworkOrder,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
+import {POP_OUT_PROFILE,isArtworkOrder,isArtworkProtocol,WIDE_POP_OUT_PROFILE,popOutProfile,savedPopOutOrder,widePopOutProfile} from './portrait4-popout.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const at = () => new Date().toISOString();
@@ -68,6 +68,7 @@ export class Production{
         path_count INTEGER NOT NULL,status TEXT NOT NULL,detail TEXT,measured_error REAL,changed_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS cut_native_sheet ON cut_native_jobs(batch_id,number,id);
       CREATE INDEX IF NOT EXISTS cut_native_evidence ON cut_native_jobs(signature,status);
+      CREATE TABLE IF NOT EXISTS cut_removed_history(batch_id TEXT PRIMARY KEY REFERENCES cut_batches(id));
     `);
   }
 
@@ -120,8 +121,18 @@ export class Production{
   listArtwork(){
     return this.store.all(`SELECT b.id,b.label,b.created_at,s.state FROM cut_batches b
       JOIN cut_sheets s ON s.batch_id=b.id AND s.number=1
-      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder') IN ('reverse','reverse-depth5-force12-left-top-bridge4')
+      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder') IN ('reverse','reverse-depth5-force12-left-top-bridge4','reverse-depth5-force12-final-three-bridge5','reverse-depth5-force12-final-three-bridge55','reverse-depth5-force12-final-three-bridge6','reverse-depth5-force12-final-three-bridge7','reverse-depth5-force12-card-two-left8')
+      AND NOT EXISTS (SELECT 1 FROM cut_removed_history r WHERE r.batch_id=b.id)
       ORDER BY b.created_at DESC,b.id DESC LIMIT 30`);
+  }
+
+  removeArtworkHistory(id){
+    const scope=JSON.parse(this.batch(id).scope);
+    if(scope.artworkTrial!==true||!isArtworkOrder(scope.popOutOrder))throw Error('Choose a saved artwork job.');
+    if(this.store.get("SELECT 1 FROM cut_sheets WHERE batch_id=? AND state IN ('native-registering','native-cutting')",id))
+      throw Error('Wait for the cutter to stop before removing this saved job.');
+    this.store.run('INSERT OR IGNORE INTO cut_removed_history VALUES(?)',id);
+    return this.listArtwork();
   }
 
   batch(id){
@@ -134,14 +145,17 @@ export class Production{
   detail(id){
     const {scope,validation,...batch}=this.batch(id);
     const popOutOrder=savedPopOutOrder(JSON.parse(scope));
-    return {...batch,popOutOrder,reversePopOut:popOutOrder==='reverse',
+    return {...batch,popOutOrder,reversePopOut:isArtworkOrder(popOutOrder),
       validation:validation?JSON.parse(validation).kind:null,nativeBench:this.native?.bench===true,
       nativeAvailable:this.native?.available===true,
       sheets:this.store.all(`SELECT s.number,s.front,s.back,s.front_output,s.back_output,s.state,s.changed_at,s.sim_status,
         (SELECT j.mode FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_mode,
         (SELECT j.status FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_status,
         (SELECT j.detail FROM cut_native_jobs j WHERE j.batch_id=s.batch_id AND j.number=s.number ORDER BY j.id DESC LIMIT 1) AS native_detail
-        FROM cut_sheets s WHERE batch_id=? ORDER BY number`,id)};
+        FROM cut_sheets s WHERE batch_id=? ORDER BY number`,id).map(sheet=>({
+          ...sheet,retry_before_cut:sheet.state==='inspection-required'&&sheet.native_status==='interrupted'&&
+            this.interruptedBeforeCut(id,sheet.number)
+        }))};
   }
 
   sheet(id,number){
@@ -307,9 +321,7 @@ export class Production{
       const combined=artworkRun?(sheet.state==='printed-confirmed'||
         submitted&&['export-ready','reprinted'].includes(sheet.state)):
         mode==='cut'&&loadAndCut===true&&sheet.state==='printed-confirmed';
-      if(artworkRun&&(!combined||this.store.get(`SELECT 1 FROM cut_sheets
-        WHERE batch_id=? AND number<? AND state NOT IN ('completed-operator','skipped') LIMIT 1`,id,n)))
-        throw Error('Load this printed sheet after finishing the preceding sheets.');
+      if(artworkRun&&!combined)throw Error('Confirm printing and loading this exact sheet first.');
       if(!combined&&!['ready-to-cut','native-registered'].includes(sheet.state))throw Error('Confirm printing and loading this exact sheet first.');
       if(mode==='trial'&&!qualified&&!artworkRun&&sheet.state!=='native-registered')
         throw Error('Run a successful registration-only scan on this sheet before the first test cut.');
@@ -381,10 +393,10 @@ export class Production{
     this.store.transaction(()=>{
       if(this.sheet(id,n).state!=='native-await-inspection')
         throw Error('This artwork sheet is no longer awaiting inspection.');
-      const job=this.store.get(`SELECT id FROM cut_native_jobs WHERE batch_id=? AND number=? AND mode='trial'
-        AND protocol=? AND status='await-inspection' AND path_count BETWEEN 1 AND 7 ORDER BY id DESC LIMIT 1`,
-      id,n,widePopOutProfile(savedPopOutOrder(JSON.parse(this.batch(id).scope))).id);
-      if(!job)throw Error('No completed seven-card cutter run could be verified for this sheet.');
+      const job=this.store.get(`SELECT id,protocol,status,mode,path_count FROM cut_native_jobs
+        WHERE batch_id=? AND number=? ORDER BY id DESC LIMIT 1`,id,n);
+      if(job?.status!=='await-inspection'||job.mode!=='trial'||job.path_count<1||job.path_count>7||!isArtworkProtocol(job.protocol))
+        throw Error('No completed seven-card cutter run could be verified for this sheet.');
       const accepted=result==='accepted',detail=notes.trim()||
         (accepted?'Operator accepted the artwork result.':'Operator found an issue during artwork inspection.');
       this.store.run('UPDATE cut_native_jobs SET status=?,detail=?,changed_at=? WHERE id=?',
@@ -396,12 +408,21 @@ export class Production{
     return this.detail(id);
   }
 
-  retryArtworkRegistration(id,n,{confirm}){
+  interruptedBeforeCut(id,n){
+    // The queue records this checkpoint before sending any cut commands.
+    const events=this.store.all(`SELECT event,detail FROM cut_events WHERE batch_id=? AND number=?
+      AND event_id >= (SELECT MAX(event_id) FROM cut_events WHERE batch_id=? AND number=? AND event='native-registering')
+      ORDER BY event_id`,id,n,id,n);
+    return events.length===2&&events[0].detail==='trial'&&events[1].event==='inspection-required';
+  }
+
+  retryArtworkRegistration(id,n,{confirm,uncut}){
     if(this.activeNative||this.probeAbort||confirm!==true)throw Error('Inspect the sheet before retrying registration.');
     this.store.transaction(()=>{
       const latest=this.store.get('SELECT status FROM cut_native_jobs WHERE batch_id=? AND number=? ORDER BY id DESC LIMIT 1',id,n);
-      if(this.sheet(id,n).state!=='inspection-required'||latest?.status!=='registration-failed')
-        throw Error('Only a failed registration can be retried on this sheet.');
+      const interrupted=latest?.status==='interrupted'&&uncut===true&&this.interruptedBeforeCut(id,n);
+      if(this.sheet(id,n).state!=='inspection-required'||!(latest?.status==='registration-failed'||interrupted))
+        throw Error('Only an inspected, uncut sheet can be retried after a registration failure or an interruption before cutting.');
       this.store.run("UPDATE cut_sheets SET state='printed-confirmed',changed_at=? WHERE batch_id=? AND number=?",at(),id,n);
       this.event(id,n,'native-artwork-registration-retry','Operator inspected the uncut sheet.');
     },{immediate:true});

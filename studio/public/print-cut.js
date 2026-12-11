@@ -483,10 +483,12 @@ export async function openCutBatch(form,api,id,scroll=false){
   const focusSheet=batch.sheets.find(s=>!['completed-operator','skipped'].includes(s.state))?.number;
   const widePopOut=batch.artworkTrial||batch.calibrationKind==='popout-wide-sheet';
   const speed2Trial=batch.popOutOrder==='top-row-speed2';
+  const forceTrial={'reverse-depth4-force21':21,'reverse-depth4-force23':23,'reverse-depth4-force25':25,'reverse-depth4-force28':28}[batch.popOutOrder];
+  const depth4Trial=forceTrial||batch.popOutOrder==='reverse-depth4';
   const previewUrl=batch.artworkTrial&&batch.pages[0]?.view_url||
     (batch.pages.length?batch.pages_url:batch.download_url+'?view=1');
   area.innerHTML=`<h3>${escape(batch.label)} · ${escape(id.slice(0,8))}</h3>
-    ${speed2Trial?'<p>Experimental speed 2. Cut order 7 → 6 → 5 → 4 → 1 → 2 → 3.</p>':
+    ${depth4Trial?'<p>Koala 260 GSM experiment. Depth 4, cut order 7 through 1.</p>':speed2Trial?'<p>Experimental speed 2. Cut order 7 → 6 → 5 → 4 → 1 → 2 → 3.</p>':
       batch.reversePopOut?'<p>Reverse-order trial. Cards cut in order 7 through 1.</p>':''}
     <p>${focusSheet?`Sheet ${focusSheet} in progress`:'Batch ready for review'} · ${batch.sheets.length} prepared sheets
     · <a href="${escape(previewUrl)}" target="_blank" rel="noopener">${batch.artworkTrial?'Preview final artwork PDF':'Open print files'}</a></p>
@@ -503,7 +505,7 @@ export async function openCutBatch(form,api,id,scroll=false){
         return ` <a href="${escape(url)}" target="_blank" rel="noopener">${side} PDF (${output})</a>`;
       };
       const button=(action,title)=>`<button type="button" class="button" data-action="cut-sheet"
-        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}" ${batch.popOutSpecimen?'data-popout="1"':''} ${widePopOut?'data-wide-popout="1"':''} ${speed2Trial?'data-popout-speed="2"':''}>${title}</button>`;
+        data-batch="${escape(id)}" data-sheet="${s.number}" data-transition="${action}" data-native-mode="${escape(s.native_mode)}" ${batch.popOutSpecimen?'data-popout="1"':''} ${widePopOut?'data-wide-popout="1"':''} ${speed2Trial?'data-popout-speed="2"':''} ${depth4Trial?'data-popout-depth="4"':''} ${forceTrial?`data-popout-force="${forceTrial}"`:''}>${title}</button>`;
       const status=s.state==='completed-operator'?'cut complete (operator confirmed)':
         labels.includes(s.state)?s.state.replaceAll('-',' '):'Unknown state';
       const productionReady=batch.nativeAvailable&&batch.nativeValidated&&!batch.calibrationKind&&!batch.requiresBladeCheck;
@@ -754,7 +756,7 @@ export async function cutAction(form,button,{api,settings,validationUrl,refresh,
             'Verify the fitted blade and saved tool settings. If this saved sheet uses manual depth, confirm you set it on the blade.';
           const popOut=button.dataset.popout==='1';
           const setup=popOut?(body.mode==='scan'?'Registration only. No cut is sent.':
-            `Fit the AutoBlade in slot 1. The cutter will re-scan and use depth 5, force 20, speed ${button.dataset.popoutSpeed==='2'?2:3} and one pass.`) :instruction;
+            `Fit the AutoBlade in slot 1. The cutter will re-scan and use depth ${button.dataset.popoutDepth==='4'?4:5}, force ${button.dataset.popoutForce??20}, speed ${button.dataset.popoutSpeed==='2'?2:3} and one pass.`) :instruction;
           if(!window.confirm(`Confirm sheet ${sheet} from batch ${batch.slice(0,8)} is loaded ${popOut?'without a mat, with its black square upper left and the right pinch roller at Letter':'and oriented on the mat'}. Clear the travel area. ${setup}`))return;
           if(button.dataset.widePopout==='1'&&body.mode==='trial'){
             if(!window.confirm('Confirm the card positions clear both pinch rollers and remain within the cutting channel. Check the sheet is flat and has a clear feed path at the front and rear.'))return;

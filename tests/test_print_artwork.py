@@ -84,3 +84,48 @@ class ArtworkTests(unittest.TestCase):
         self.assertTrue(covers(clips[2], 127.51, -.49))
         self.assertFalse(covers(clips[2], 127.49, -.49))
         self.assertFalse(covers(clips[0], -.49, 30))
+
+    def test_transparent_corners_are_extended_without_touching_opaque_white(self):
+        card = Image.new('RGBA', (630, 880), (4, 7, 11, 0))
+        draw = ImageDraw.Draw(card)
+        draw.rounded_rectangle((0, 0, 629, 879), 25, fill=(25, 140, 180, 255))
+        draw.rectangle((80, 80, 130, 130), fill='white')
+        for method in ('auto', 'edge', 'mirror'):
+            for bleed in (0, 5, 30):
+                result, _, _ = prepare_artwork(card, card.size, bleed,
+                    {'method':method,'enlarge':False}, 2.5, 254)
+                for x in (0, result.width-1):
+                    for y in (0, result.height-1):
+                        self.assertEqual(result.getpixel((x,y)), (25, 140, 180))
+                self.assertEqual(result.getpixel((100+bleed,100+bleed)), (255,255,255))
+                self.assertEqual(result.getpixel((300+bleed,400+bleed)), (25,140,180))
+
+    def test_opaque_white_corner_artwork_is_preserved(self):
+        card = Image.new('RGBA', (630,880), '#24a3dc')
+        ImageDraw.Draw(card).rectangle((0,0,8,8),fill='white')
+        result, method, _ = prepare_artwork(card, card.size, 5,
+            {'method':'auto','enlarge':False}, 2.5, 254)
+        self.assertEqual(method, 'edge')
+        self.assertEqual(result.getpixel((0,0)), (255,255,255))
+        self.assertEqual(result.crop((5,5,635,885)).tobytes(),card.convert('RGB').tobytes())
+
+    def test_white_transparency_rim_is_removed_but_white_border_survives(self):
+        from studio.print_artwork import fill_transparent_corners, opaque_white_corners
+        color = (30, 44, 72, 255)
+        for opaque_rim in (False, True):
+            card = Image.new('RGBA', (630, 880), (255, 255, 255, 0))
+            draw = ImageDraw.Draw(card)
+            draw.rounded_rectangle((0, 0, 629, 879), 25, fill=(255, 255, 255, 255 if opaque_rim else 230))
+            draw.rounded_rectangle((2, 2, 627, 877), 25, fill=color)
+            result = fill_transparent_corners(card, 25)
+            for x in (0, 629):
+                for y in (0, 879):
+                    self.assertEqual(result.getpixel((x, y)), color[:3])
+        white_border = Image.new('RGBA', (630, 880), (255, 255, 255, 0))
+        draw = ImageDraw.Draw(white_border)
+        draw.rounded_rectangle((0, 0, 629, 879), 25, fill='white')
+        draw.rectangle((24, 24, 605, 855), fill=color)
+        self.assertEqual(fill_transparent_corners(white_border, 25).getpixel((0, 0)), (255, 255, 255))
+        ambiguous = Image.new('RGB', (630, 880), '#223344')
+        ImageDraw.Draw(ambiguous).rectangle((0, 0, 5, 5), fill='white')
+        self.assertTrue(opaque_white_corners(ambiguous, 25))

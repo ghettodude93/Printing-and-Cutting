@@ -32,9 +32,16 @@ export function printEntries(store,deck,settings={}){
   if(settings.version_id!==undefined&&(!single||typeof settings.version_id!=='string'))throw new Error('Choose one card before selecting a version to print.');
   const copies=settings.copies==null?null:Number(settings.copies);
   if(copies!==null&&(!single||!Number.isInteger(copies)||copies<1||copies>999))throw new Error('Choose 1–999 copies of a single card.');
-  const cards=selection&&settings.cut_artwork_production===true
+  const tokenJob=settings.print_tokens_only===true;
+  const overrides=settings.token_quantities;
+  if(overrides!==undefined&&(!tokenJob||!selection||!overrides||typeof overrides!=='object'||Array.isArray(overrides)||
+    Object.entries(overrides).some(([id,q])=>!selection.includes(id)||!Number.isInteger(q)||q<1||q>999)))
+    throw Error('Choose valid print quantities for selected tokens.');
+  const selected=selection&&settings.cut_artwork_production===true
     ?selection.map(id=>deck.cards.find(card=>card.id===id))
     :deck.cards.filter(c=>selection?selection.includes(c.id):(settings.include_sideboard||c.section!=='sideboard')&&(settings.include_tokens!==false||c.section!=='tokens'));
+  if(tokenJob&&selection&&selected.some(card=>card.section!=='tokens'))throw Error('Choose only tokens from this deck.');
+  const cards=tokenJob?selected.filter(card=>card.section==='tokens'):selected;
   const missing=[],entries=[];
   for(const card of cards){
     const versionId=settings.version_id||card.active_version_id;
@@ -43,9 +50,9 @@ export function printEntries(store,deck,settings={}){
     if(!version)throw new Error('This version does not belong to the selected card and artwork set.');
     const back=JSON.parse(version.faces_json||'[]').find(f=>f.label==='back')?.image_path||null;
     if(settings.face_mode==='backs'&&!back)continue;
-    entries.push({...version,image_path:settings.face_mode==='backs'?back:version.image_path,back_path:settings.face_mode==='backs'?null:back,quantity:copies??(settings.quantities===false?1:card.quantity),name:card.name});
+    entries.push({...version,image_path:settings.face_mode==='backs'?back:version.image_path,back_path:settings.face_mode==='backs'?null:back,quantity:overrides?.[card.id]??copies??(settings.quantities===false?1:card.quantity),name:card.name});
   }
-  return {entries,missing,title:single?cards[0].name:deck.name,print_scope:{kind:'deck',deck_id:deck.id,art_set_id:deck.active_art_set_id,card_ids:selection?[...selection].sort():null,version_id:settings.version_id||null}};
+  return {entries,missing,title:tokenJob?deck.name+' — Tokens':single?cards[0].name:deck.name,print_scope:{kind:'deck',...(tokenJob?{tokens_only:true}:{}),deck_id:deck.id,art_set_id:deck.active_art_set_id,card_ids:selection?[...selection].sort():null,version_id:settings.version_id||null}};
 }
 
 export function printPageRange(value,total){

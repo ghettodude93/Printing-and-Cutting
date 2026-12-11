@@ -68,7 +68,45 @@ const WIDE_LEFT_TOP_BRIDGE4_PROFILE=Object.freeze({...WIDE_BRIDGE3_PROFILE,
   helperScope:'wide-reverse-depth5-force12-left-top-bridge4-',widerLeftTopBridges:true});
 export const KOALA_260_ORDER='reverse-depth5-force12-left-top-bridge4';
 wideProfiles[KOALA_260_ORDER]=WIDE_LEFT_TOP_BRIDGE4_PROFILE;
-export const isArtworkOrder=order=>order==='reverse'||order===KOALA_260_ORDER;
+const FINAL_THREE_BRIDGE_ORDER='reverse-depth5-force12-final-three-bridge4';
+wideProfiles[FINAL_THREE_BRIDGE_ORDER]=Object.freeze({...WIDE_LEFT_TOP_BRIDGE4_PROFILE,
+  id:'portrait4-v105-letter-popout-wide-'+FINAL_THREE_BRIDGE_ORDER,
+  helperScope:'wide-'+FINAL_THREE_BRIDGE_ORDER+'-',widerFinalThreeBridges:true});
+export const FINAL_THREE_BRIDGE5_ORDER='reverse-depth5-force12-final-three-bridge5';
+wideProfiles[FINAL_THREE_BRIDGE5_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+FINAL_THREE_BRIDGE5_ORDER,
+  helperScope:'wide-'+FINAL_THREE_BRIDGE5_ORDER+'-',finalThreeBridgeWidth:100});
+export const FINAL_THREE_BRIDGE55_ORDER='reverse-depth5-force12-final-three-bridge55';
+wideProfiles[FINAL_THREE_BRIDGE55_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE5_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+FINAL_THREE_BRIDGE55_ORDER,
+  helperScope:'wide-'+FINAL_THREE_BRIDGE55_ORDER+'-',finalThreeBridgeWidth:110});
+export const FINAL_THREE_BRIDGE6_ORDER='reverse-depth5-force12-final-three-bridge6';
+wideProfiles[FINAL_THREE_BRIDGE6_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE55_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+FINAL_THREE_BRIDGE6_ORDER,
+  helperScope:'wide-'+FINAL_THREE_BRIDGE6_ORDER+'-',finalThreeBridgeWidth:120});
+export const FINAL_THREE_BRIDGE7_ORDER='reverse-depth5-force12-final-three-bridge7';
+wideProfiles[FINAL_THREE_BRIDGE7_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE6_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+FINAL_THREE_BRIDGE7_ORDER,
+  helperScope:'wide-'+FINAL_THREE_BRIDGE7_ORDER+'-',finalThreeBridgeWidth:140});
+export const CARD_TWO_LEFT8_ORDER='reverse-depth5-force12-card-two-left8';
+wideProfiles[CARD_TWO_LEFT8_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE7_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+CARD_TWO_LEFT8_ORDER,
+  helperScope:'wide-'+CARD_TWO_LEFT8_ORDER+'-',cardTwoLeftBridgeWidth:160});
+export const isArtworkOrder=order=>order==='reverse'||order===KOALA_260_ORDER||order===FINAL_THREE_BRIDGE5_ORDER||order===FINAL_THREE_BRIDGE55_ORDER||order===FINAL_THREE_BRIDGE6_ORDER||order===FINAL_THREE_BRIDGE7_ORDER||order===CARD_TWO_LEFT8_ORDER;
+
+export const isArtworkProtocol=id=>Object.entries(wideProfiles).some(([order,profile])=>
+  isArtworkOrder(order)&&profile.id===id);
+
+export function artworkBridgeRows(order){
+  if(!isArtworkOrder(order))return [];
+  const profile=widePopOutProfile(order);
+  const base=(profile.retainingLength??sectionLength[1])/20;
+  return profile.slots.map((_,index)=>{
+    const width=index<3&&profile.widerFinalThreeBridges?(profile.finalThreeBridgeWidth??80)/20:null;
+    return {position:index+1,top:width??(profile.widerLeftTopBridges?4:base),
+      right:width??base,bottom:width??base,left:(index===1&&profile.cardTwoLeftBridgeWidth?profile.cardTwoLeftBridgeWidth/20:null)??width??(profile.widerLeftTopBridges?4:base)};
+  });
+}
 
 export function widePopOutProfile(order){
   if(typeof order!=='string'||!Object.hasOwn(wideProfiles,order))throw Error('Choose a supported supervised Pop Out cut order.');
@@ -123,7 +161,7 @@ function normalizePath(points,occupied,bounds){
   return normalized;
 }
 
-function compileContour(points,retainingLength,widerLeftBridges,widerLeftTopBridges){
+function compileContour(points,retainingLength,widerLeftBridges,widerLeftTopBridges,widerOtherEdges,straightBridgeWidth=80,leftBridgeWidth=straightBridgeWidth){
   const [first]=points;
   const frames=[framed(setting[0]),framed(`M${first}`)];
   const lengths=points.slice(1).map(([feed,carriage],index)=>
@@ -132,23 +170,30 @@ function compileContour(points,retainingLength,widerLeftBridges,widerLeftTopBrid
   if(perimeter<=sectionLength[0]+sectionLength[1])throw Error('The Pop Out contour is too short to retain.');
   const pitch=sectionLength[0]+sectionLength[1];
   const firstCentre=sectionLength[0]+sectionLength[1]/2;
-  const widened=new Set();
+  const widened=new Map();
   if(widerLeftTopBridges){
     // GPGL points are [feed, carriage]. Their minima are the physical top and left.
     const top=Math.min(...points.map(point=>point[0]));
     const left=Math.min(...points.map(point=>point[1]));
+    const bottom=Math.max(...points.map(point=>point[0]));
+    const right=Math.max(...points.map(point=>point[1]));
     let start=0;
     for(const [index,length] of lengths.entries()){
       const a=points[index],b=points[index+1];
-      if(a[0]===top&&b[0]===top||a[1]===left&&b[1]===left){
+      if(a[0]===top&&b[0]===top||a[1]===left&&b[1]===left||
+        widerOtherEdges&&(a[0]===bottom&&b[0]===bottom||a[1]===right&&b[1]===right)){
         for(let interval=0,centre=firstCentre;centre<start+length;interval++,centre+=pitch)
-          if(centre-40>=start&&centre+40<=start+length)widened.add(interval);
+          if(centre-40>=start&&centre+40<=start+length){
+            const requested=a[1]===left&&b[1]===left?leftBridgeWidth:straightBridgeWidth;
+            const fits=width=>centre-width/2>=start&&centre+width/2<=start+length;
+            widened.set(interval,fits(requested)?requested:fits(straightBridgeWidth)?straightBridgeWidth:80);
+          }
       }
       start+=length;
     }
   }
   // On the approved portrait slots these three bridges lie wholly on the left straight.
-  const width=interval=>widened.has(interval)||widerLeftBridges&&interval>=7&&interval<=9?80:retainingLength;
+  const width=interval=>widened.get(interval)??(widerLeftBridges&&interval>=7&&interval<=9?80:retainingLength);
   const boundary=(interval,mode)=>firstCentre+pitch*interval+(mode?1:-1)*width(interval)/2;
   let position=first,travelled=0,mode=0,interval=0,next=boundary(interval,mode),deltas=[];
   function drawTo(point){
@@ -188,9 +233,13 @@ export function compilePopOutPaths(paths,profile=POP_OUT_PROFILE){
   const occupied=[];
   const packets=[];
   let frames=[],size=0;
+  const finalThreeStart=paths.length-Math.min(paths.length,3);
   for(const [index,points] of paths.entries())for(const frame of compileContour(
     normalizePath(points,occupied,profile.bounds),profile.retainingLength??sectionLength[1],
-    profile.widerLeftBridges&&index>=4,profile.widerLeftTopBridges)){
+    profile.widerLeftBridges&&index>=4,profile.widerLeftTopBridges,
+    profile.widerFinalThreeBridges&&index>=finalThreeStart,
+    index>=finalThreeStart?profile.finalThreeBridgeWidth:undefined,
+    index===paths.length-2?profile.cardTwoLeftBridgeWidth:undefined)){
     // Captured application writes carry complete records in small blocks.
     if(size+frame.length>128){packets.push(Buffer.concat(frames,size));frames=[];size=0;}
     frames.push(frame);

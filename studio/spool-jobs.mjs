@@ -30,7 +30,8 @@ export class SpoolJobs {
     const spec=plan.pages.find(p=>p.number===page);
     if(!spec)throw Error('The saved PDF page is unavailable.');
     if(this.active)throw Error('Wait for the active print submission.');
-    if(this.latest(id,page)&&confirmRetry!==true)throw Error('This page has a previous print attempt. Check the physical output and queue before confirming a reprint.');
+    const previous=this.latest(id,page);
+    if(previous&&confirmRetry!==true)throw Error('This page has a previous print attempt. Check the physical output and queue before confirming a reprint.');
     if(saved.queue!==plan.profile.printer)throw Error('The saved printer changed. Prepare the sheet again with the printer you intend to use.');
     const reverse=spec.side==='reverse'||spec.side==='alignment-reverse';
     if(reverse){
@@ -43,6 +44,10 @@ export class SpoolJobs {
     try{
       const queue=(await this.list()).find(q=>q.name===saved.queue&&q.driver===saved.printerDriver);
       if(!queue)throw Error('The saved printer or driver is unavailable. Check Windows and Settings.');
+      if(previous?.status==='submitted'){
+        const pending=await this.queueAction({queue:queue.name,document:previous.detail,cancel:false});
+        if(pending.status!=='not-in-queue')throw Error(`Sheet ${spec.sheet} is still in the Epson queue. Clear the print issue before retrying.`);
+      }
       const artBounds=(item,index)=>{
         if(!plan.artwork_trial||plan.compensation.method==='off')return item.bleed;
         const {trim}=item,{printable}=plan;

@@ -95,7 +95,7 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'card-studio-artwork-'));
   const printer={name:'Epson ET-2900 fixture',driver:'Fixture'};
   const passes=[],prints=[];
-  let failRegistration=false,failPrinting=false,connected=true,holdCut=false;
+  let failRegistration=false,failPrinting=false,connected=true,holdCut=false,interruptBeforeCut=false;
   let cuts=0;
   const options={library:directory,seed:false,accessEnvironment:{},
     listPrinters:async()=>[printer],
@@ -113,6 +113,7 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
       discoverPopOut:async()=>connected?[{id:device}]:[],
       probePopOut:async id=>({device:id,firmware,status:'unloaded'}),
       sessionPopOut:async(job,mode,signal,run)=>{
+        if(interruptBeforeCut)throw Error('The USB input reader disconnected.');
         if(job.paths.length===7)assert.equal(digest(job),reverseHash);
         passes.push([mode,job.paths.length]);
         return run({registerPopOut:async()=>!failRegistration,cutPopOut:async()=>{
@@ -191,7 +192,7 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     const driver=new ProductionSettings(app.store).saveDriverPreset('koala-matless',printer,fixturePreset);
     const preset=driver.materials['koala-matless'].driverPreset;
     const job=await post('print/pdf',{...settings,cut_artwork_production:true,
-      items:[{id:tray.items[0].id,quantity:9}],cut_printer:printer.name,
+      items:[{id:tray.items[0].id,quantity:9}],cut_printer:printer.name,artwork_material:'koala-260',
       cut_printer_settings:JSON.stringify([printer.driver,'Premium Photo Paper Glossy','high','color',false,100,false,preset])});
     const cut=sheetNumber=>'production/artwork-cut/'+job.batch_id+'/'+sheetNumber;
     const print=sheetNumber=>'production/print/'+job.batch_id+'/'+sheetNumber;
@@ -203,20 +204,28 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     };
     const jobDetail=await readJob();
     assert.equal(jobDetail.artworkProduction,true);
+    assert.equal(jobDetail.reversePopOut,true);
+    assert.equal(jobDetail.popOutOrder,'reverse-depth5-force12-card-two-left8');
     assert.equal(jobDetail.artworkPrinter,printer.name);
     assert.deepEqual(jobDetail.sheets.map(s=>s.cards.length),[7,2]);
     assert.equal((await post('production/artwork-hardware',{checkEmpty:true})).cutter,'ready');
     await post(cut(1),{confirm:true},400);
     const printing={side:'front',confirm:true};
-    await post(print(1),printing);
+    await post(cut(2),{confirm:true},400);
     await post(print(2),printing);
     assert.equal(prints.at(-1).driverSettings,fixturePreset);
     await post(print(2),printing,400);
+    await post(cut(2),{confirm:false},400);
+    await post(cut(2),{confirm:true},202);
+    await waitForSheet(2,'native-await-inspection');
+    assert.equal((await readJob()).sheets[0].state,'export-ready');
     await post(cut(2),{confirm:true},400);
+    await post(inspect(2),{confirm:true,result:'accepted'});
+    await post(print(1),printing);
     failRegistration=true;
     await post(cut(1),{confirm:true},202);
     await waitForSheet(1,'inspection-required');
-    assert.equal(cuts,1);
+    assert.equal(cuts,2);
     await post(cut(1),{confirm:true},400);
     await post('production/artwork-retry-registration/'+job.batch_id+'/1',{confirm:true});
     failRegistration=false;
@@ -224,10 +233,7 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     await waitForSheet(1,'native-await-inspection');
     await post(cut(1),{confirm:true},400);
     await post(inspect(1),{confirm:true,result:'accepted'});
-    await post(cut(2),{confirm:true},202);
-    await waitForSheet(2,'native-await-inspection');
-    await post(inspect(2),{confirm:true,result:'accepted'});
-    assert.deepEqual(passes.slice(-3),[['trial',7],['trial',7],['trial',2]]);
+    assert.deepEqual(passes.slice(-3),[['trial',2],['trial',7],['trial',7]]);
     assert.equal(cuts,3);
 
     const recovery=await post('print/pdf',{...settings,cut_artwork_production:true,
@@ -247,13 +253,23 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     await post(recoveryCut,{confirm:true},409);
     assert.equal((await readRecovery()).sheets[0].state,'export-ready');
     connected=true;
+    const retry='production/artwork-retry-registration/'+recovery.batch_id+'/1';
+    interruptBeforeCut=true;
+    await post(recoveryCut,{confirm:true},202);
+    for(let i=0;i<40&&(await readRecovery()).sheets[0].state!=='inspection-required';i++)await delay(10);
+    assert.equal((await readRecovery()).sheets[0].retry_before_cut,true);
+    await post(retry,{confirm:true},400);
+    await post(retry,{confirm:true,uncut:true});
+    assert.equal((await readRecovery()).sheets[0].state,'printed-confirmed');
+    interruptBeforeCut=false;
     holdCut=true;
     await post(recoveryCut,{confirm:true},202);
     await post(recoveryCut,{confirm:true},400);
     await post('production/native-cancel/'+recovery.batch_id+'/1',{confirm:true});
     for(let i=0;i<40&&(await readRecovery()).sheets[0].state!=='inspection-required';i++)await delay(10);
     assert.equal((await readRecovery()).sheets[0].native_status,'interrupted');
-    await post('production/artwork-retry-registration/'+recovery.batch_id+'/1',{confirm:true},400);
+    assert.equal((await readRecovery()).sheets[0].retry_before_cut,false);
+    await post(retry,{confirm:true,uncut:true},400);
     assert.equal(cuts,3);
 
     const archived=Buffer.from(await (await fetch(origin+job.pages[1].view_url)).arrayBuffer());
@@ -272,6 +288,14 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     });
     assert.equal(skipped.status,200);
     assert.equal((await skipped.json()).sheets[0].state,'skipped');
+    const removed=await fetch(reopened+'/api/production/remove-artwork-history/'+recovery.batch_id,{
+      method:'POST',headers:{...headers,'X-Studio-Token':nextToken,Origin:reopened},body:JSON.stringify({confirm:true}),
+    });
+    assert.equal(removed.status,200);
+    const remaining=await removed.json();
+    assert.ok(remaining.some(entry=>entry.id===job.batch_id));
+    assert.ok(!remaining.some(entry=>entry.id===recovery.batch_id));
+    assert.equal((await fetch(reopened+'/api/production/batch/'+recovery.batch_id)).status,200);
     fs.appendFileSync(path.join(directory,'exports',job.batch_id+'.zip'),'damaged');
     assert.equal((await fetch(reopened+'/api/production/batch/'+job.batch_id)).status,409);
     assert.equal(cuts,3);

@@ -6,12 +6,26 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../store.mjs';
-import {OfficialPrintings,printingFaces,imageKind} from '../official-printings.mjs';
+import {OfficialPrintings,printingFaces,imageKind,officialSetFilter,allowedOfficialPrinting} from '../official-printings.mjs';
+import {PrintStudio} from '../print-studio.mjs';
 import {JobQueue} from '../runner.mjs';
 const A='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',O='cccccccc-cccc-cccc-cccc-cccccccccccc';
 const card={id:A,oracle_id:O,name:'Sol Ring',set:'test',set_name:'Test set',collector_number:'1',type_line:'Artifact',oracle_text:'{T}: Add {C}{C}.',artist:'An artist',scryfall_uri:'https://scryfall.com/card/test/1',image_uris:{normal:'https://cards.scryfall.io/normal/front/test.jpg',png:'https://cards.scryfall.io/png/front/test.png'}};
 function setup(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'official-printings-')),store=new Store(dir);const deck=store.createDeck({name:'Originals'},[{name:'Sol Ring',quantity:1,section:'main'}]);const target=store.deck(deck.id).cards[0];store.run('UPDATE cards SET metadata=? WHERE id=?',JSON.stringify({name:'Sol Ring',oracle_id:O}),target.id);t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});return {dir,store,deck,target};}
 const json=data=>new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
+test('Spider-Man, TMNT, and Star Trek exclusions cover dedicated sets and Secret Lair superdrops',()=>{
+ for(const set of ['spm','spe','mar','tmt','tmc','pza','trk','trc','tla','tle','ptla','ttle'])assert.equal(allowedOfficialPrinting({...card,set}),false);
+ for(const collector_number of ['1953','1989','1993','2023','2354','2381','7019','921','2729','2758','7179'])
+  assert.equal(allowedOfficialPrinting({...card,set:'sld',collector_number}),false);
+ assert.equal(allowedOfficialPrinting({...card,set:'sld',collector_number:'2093'}),false);
+});
+test('Fallout printings and tokens are excluded from ordinary artwork selection',()=>{
+ for(const set of ['pip','tpip']){
+  assert.equal(allowedOfficialPrinting({...card,set}),false);
+  assert.ok(officialSetFilter.split(' ').includes('-set:'+set));
+ }
+ assert.equal(allowedOfficialPrinting({...card,set_name:'Fallout Promos'}),false);
+});
 function png(){return execFileSync(testPython(),['-c',"from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGBA',(745,1040),(50,100,50,255)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]);}
 test('official scan selection preserves history, native pixels and source mode on rollback; custom switch restores custom',async t=>{
  const {dir,store,target,deck}=setup(t),bytes=png(),calls=[];
@@ -82,7 +96,125 @@ test('Populate MTG art honours Scryfall prefer: and treatment choices, falling b
  assert.throws(()=>service.populate(deck.id,{prefer:'bogus'}),/Invalid art preference/);assert.throws(()=>service.populate(deck.id,{treatment:'is:foil'}),/Invalid art treatment/);
  assert.equal(service.populate(deck.id,{prefer:'oldest',treatment:'borderless'}).queued,1);assert.deepEqual(JSON.parse(store.get('SELECT printing_json FROM cards WHERE id=?',target.id).printing_json),{first_available:true,prefer:'oldest',treatment:'borderless'});
  await service.importNext();assert.equal(store.versions(target.id)[0].summary.id,B,'preferred printing used once the treatment search finds nothing');
- assert.deepEqual(queries,[{q:`oracleid:${O} game:paper lang:en is:borderless prefer:oldest`,unique:'cards'},{q:`oracleid:${O} game:paper lang:en is:borderless`,unique:'prints'},{q:`oracleid:${O} game:paper lang:en prefer:oldest`,unique:'cards'}]);
+ const base=`oracleid:${O} game:paper ${officialSetFilter} lang:en`;
+ assert.deepEqual(queries,[{q:`${base} is:borderless prefer:oldest`,unique:'cards'},{q:`${base} is:borderless`,unique:'prints'},{q:`${base} prefer:oldest`,unique:'cards'}]);
+});
+
+test('excluded sets are blocked in searches, cached downloads and explicit deck imports',async t=>{
+ const {store,deck,target}=setup(t);
+ const blocked=['slz','msh','spe','msc','trk','trc'].map((set,i)=>({...card,id:`${i}aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`,set,lang:'en'}));
+ const queries=[],bytes=png(),service=new OfficialPrintings(store,{gap:0,fetcher:async url=>{
+  const u=new URL(url);
+  if(u.hostname==='cards.scryfall.io')return new Response(bytes,{headers:{'Content-Type':'image/png'}});
+  if(u.pathname==='/cards/named')return json(card);
+  assert.equal(u.pathname,'/cards/search');queries.push(u.searchParams.get('q'));
+  return json({data:[...blocked,{...card,full_art:true}],total_cards:blocked.length+1});
+ }});
+ service.schedule=()=>{};
+ assert.deepEqual((await service.catalog(target.id)).cards.map(c=>c.id),[A]);
+ const tray=new PrintStudio(store,service);
+ assert.deepEqual((await tray.search({query:'Sol Ring or Mana Drain'})).cards.map(c=>c.id),[A]);
+ assert.equal(queries[1],`(Sol Ring or Mana Drain) ${officialSetFilter}`);
+ for(const printing of blocked){
+  assert.ok(queries[0].includes('-set:'+printing.set));
+  service.save(printing);
+  await assert.rejects(service.image(printing.id),/excluded/);
+ }
+ const explicit=store.createDeck({name:'Exact'},[{name:'Sol Ring',printing:{set:'slz',collector_number:'1'},quantity:1,section:'main'}]);
+ await service.importNext();
+ assert.equal(store.versions(explicit.cards[0].id)[0].summary.id,A,'replace an excluded exact request with an eligible printing of the same card');
+ assert.equal(service.populate(deck.id,{prefer:'my-rules',excluded_sets:' LEA, 2ed lea,slz ',treatment:'fullart-or-borderless'}).queued,1);
+ const request=JSON.parse(service.target(target.id).printing_json);
+ assert.equal(request.excluded_sets,'lea,2ed');
+ assert.equal(request.treatment,undefined,'the preset owns treatment selection');
+ assert.equal((await service.firstAvailable(target.id,request)).id,A);
+ assert.match(queries.at(-1),/is:fullart -set:lea -set:2ed$/);
+ assert.throws(()=>service.populate(deck.id,{prefer:'my-rules',excluded_sets:'olgc'}),/Legacy Championship is required/);
+});
+
+test('original dual lands only use Legacy Championship and prefer its high-resolution scan',async t=>{
+ const {store,deck}=setup(t),duals=store.createDeck({name:'Duals'},[
+  {name:'Scrubland',quantity:1,printing:{set:'lea',collector_number:'281'},section:'main'},
+  {name:'Tundra',quantity:1,section:'main'}]);
+ const scrub=duals.cards.find(c=>c.name==='Scrubland'),tundra=duals.cards.find(c=>c.name==='Tundra');
+ for(const c of [scrub,tundra])store.run('UPDATE cards SET metadata=? WHERE id=?',JSON.stringify({name:c.name,oracle_id:c.id===scrub.id?O:B}),c.id);
+ const old={...card,id:B,name:'Scrubland',set:'lea'},low={...old,id:'dddddddd-dddd-dddd-dddd-dddddddddddd',set:'olgc',collector_number:'2022B',highres_image:false};
+ const legacy={...low,id:A,collector_number:'2018',highres_image:true};
+ const bytes=png(),service=new OfficialPrintings(store,{gap:0,fetcher:async url=>{
+  if(url.includes('scryfall.io'))return new Response(bytes,{headers:{'Content-Type':'image/png'}});
+  const u=new URL(url);assert.equal(u.pathname,'/cards/search');assert.equal(u.searchParams.get('include_extras'),'true');
+  assert.match(u.searchParams.get('q'),/set:olgc/);
+  return json({data:[old,low,legacy],total_cards:3});
+ }});
+ service.schedule=()=>{};
+ assert.equal((await service.firstAvailable(scrub.id,{prefer:'oldest',treatment:'fullart'})).id,A);
+ await service.importNext();
+ assert.equal(store.versions(scrub.id)[0].summary.collector_number,'2018');
+ await assert.rejects(service.firstAvailable(tundra.id),/No usable Legacy Championship image/);
+ service.save(old);
+ await assert.rejects(service.select(scrub.id,old.id),/Legacy Championship/);
+ assert.equal(service.target(deck.cards[0].id).active_version_id,null);
+});
+
+test('only paper set exception covers built-in and personal exclusions without allowing reprints',async t=>{
+ const {store,target}=setup(t);
+ const notFound=()=>new Response(JSON.stringify({details:'No matches'}),{status:404});
+ let onlySet={...card,id:B,set:'trk',lang:'en',games:['paper']},otherPrinting=false;
+ const service=new OfficialPrintings(store,{gap:0,fetcher:async url=>{
+  const u=new URL(url),q=u.searchParams.get('q');
+  assert.equal(u.pathname,'/cards/search');
+  if(q===`oracleid:${O} game:paper`||q==='!"Sol Ring" game:paper')return json({data:[onlySet]});
+  if(q===`oracleid:${O} game:paper -set:${onlySet.set}`){
+   assert.equal(u.searchParams.get('include_multilingual'),'true');
+   return otherPrinting?json({data:[card]}):notFound();
+  }
+  return notFound();
+ }});
+ assert.equal((await service.firstAvailable(target.id)).set,'trk');
+ assert.equal((await service.printing(B)).set,'trk');
+ assert.equal((await service.catalog(target.id)).cards[0].set,'trk');
+ assert.equal((await new PrintStudio(store,service).search({query:'Sol Ring'})).cards[0].set,'trk');
+ for(const set of ['slz','sld','tla','lea','pip','tpip','ltr']){
+  onlySet={...onlySet,set};
+  assert.equal((await service.firstAvailable(target.id,{prefer:'my-rules',excluded_sets:'lea'})).set,set);
+ }
+ onlySet={...onlySet,set:'msh'};service.save(onlySet);otherPrinting=true;
+ await assert.rejects(service.printing(B),/excluded/);
+ await assert.rejects(service.firstAvailable(target.id,{prefer:'my-rules'}),/No matching official card image/);
+});
+
+test('My Scryfall Rules chooses full art, then borderless, then an eligible regular printing',async t=>{
+ const {store,deck,target}=setup(t),queries=[],bytes=png();
+ const full={...card,id:B,set:'full',full_art:true},borderless={...card,id:'dddddddd-dddd-dddd-dddd-dddddddddddd',set:'edge',border_color:'borderless'};
+ let fullAvailable=true,borderlessAvailable=true;
+ const configuration={gap:0,fetcher:async url=>{
+  if(url.includes('scryfall.io'))return new Response(bytes,{headers:{'Content-Type':'image/png'}});
+  const q=new URL(url).searchParams.get('q');queries.push(q);
+  const data=q.includes('is:fullart')&&fullAvailable?[card,full]:
+   q.includes('is:borderless')&&borderlessAvailable?[card,borderless]:[{...card,set:'lea'},card];
+  return json({data});
+ }};
+ const service=new OfficialPrintings(store,configuration);
+ service.schedule=()=>{};
+ const options={prefer:'my-rules',treatment:'retro',excluded_sets:'lea'};
+ assert.equal((await service.firstAvailable(target.id,options)).id,B);
+ assert.ok(queries.every(q=>q.includes('is:fullart')));
+ store.run('DELETE FROM official_catalog_pages');
+ fullAvailable=false;
+ assert.equal((await service.firstAvailable(target.id,options)).id,borderless.id);
+ assert.match(queries.at(-1),/is:borderless -set:lea$/);
+ store.run('DELETE FROM official_catalog_pages');
+ borderlessAvailable=false;
+ const current=store.addVersion(target.id,{image_path:'current.png',source_type:'official',art_provider:'official',summary:card});
+ service.swap(deck.id,options);
+ store.run('UPDATE cards SET printing_error=? WHERE id=?','No eligible full-art or borderless image is available. Choose a printing manually to use a different treatment.',target.id);
+ const recovered=new OfficialPrintings(store,configuration);
+ assert.equal(recovered.pending().id,target.id);
+ await recovered.importNext();
+ assert.equal(recovered.target(target.id).printing_error,'');
+ assert.notEqual(recovered.target(target.id).active_version_id,current);
+ assert.equal(store.versions(target.id)[0].summary.set,'test');
+ assert.equal(store.versions(target.id).length,2);
 });
 
 test('maximum quality uses the native PNG, explicit scan sizes persist and missing sizes fall back',async t=>{
@@ -119,4 +251,15 @@ test('swap MTG art re-picks printings for scan and reconstructed cards, keeping 
  // Switching every MTG card to the reconstructed format; custom-art cards are never touched.
  assert.equal(service.swap(deck.id,{format:'reconstructed'}).queued,1);await service.importNext();current=store.deck(deck.id).cards[0];assert.deepEqual(built,[B]);assert.equal(current.art_mode,'reconstructed');assert.equal(current.printing_json,'{}');
  store.run("UPDATE cards SET art_mode='custom' WHERE id=?",target.id);assert.equal(service.swap(deck.id).queued,0);
+});
+
+test('My Scryfall Rules requests both Universes Beyond and textless exclusions', async t=>{
+ const {store,target}=setup(t);
+ const service=new OfficialPrintings(store,{gap:0,fetcher:async url=>{
+  const query=new URL(url).searchParams.get('q');
+  assert.match(query,/-is:ub/);
+  assert.match(query,/-is:textless/);
+  return json({data:[card],has_more:false});
+ }});
+ assert.equal((await service.firstAvailable(target.id,{prefer:'my-rules'})).id,card.id);
 });

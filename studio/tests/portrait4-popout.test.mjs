@@ -232,6 +232,12 @@ for(const [suffix,hash] of [
   ['bridge3','97170c42163bb0e8ba916a4ab1b3a50d9fb3fffb403b3488007f6222f0157d29'],
   ['left-bridge4','e7857085f17e7fe3bf4dd60282eeae3517bf5b5ff78906d567a9110e6e4c4d49'],
   ['left-top-bridge4','092ec98372fc10b916a7547cbfcff347e0dcc7e1b1fff24848fa31be878a6561'],
+  ['final-three-bridge4','0e06c6e7e710c8397a12c028fcc48445c128ce90c27278a1b168e127239cb306'],
+  ['final-three-bridge5','10d7beb89c85314c4e2033ff4da3e9bed6a85f6f469f65d7900e261091a171fe'],
+  ['final-three-bridge55','92d8ee91367903141e88c69217d6baf55185a01ded5c60472b26be6ae5b77715'],
+  ['final-three-bridge6','38cd68ae28384025a8ffba5966f73b5caf72b2dd558e84e3cdac619fac4f043e'],
+  ['final-three-bridge7','c3dcfde0e36dd21b47c5a2dab93aeb1ae0afe23bbdfac4743c030fcf558c385d'],
+  ['card-two-left8','943c65270968e467449c7672aaf1cfcdbfde4c2e777da48e1d620fff6dd3b09f'],
 ])test(`${suffix} retains thirteen centred intervals and the original contour bounds on every card`,()=>{
   const plan=widePlan(7),device='1'.repeat(32),order='reverse-depth5-force12-'+suffix;
   const baseline=makeWidePopOutJob(plan,1,device,{order:'reverse-depth5-force12'});
@@ -263,6 +269,15 @@ for(const [suffix,hash] of [
   const packets=compilePopOutPaths(trial.paths,popOutProfile(trial.profile));
   const old=inspect(compilePopOutPaths(baseline.paths,popOutProfile(baseline.profile)));
   const cards=inspect(packets);
+  const finalThree=suffix==='final-three-bridge4';
+  const productionProfile=widePopOutProfile('reverse-depth5-force12-left-top-bridge4');
+  const production=inspect(compilePopOutPaths(trial.paths,productionProfile));
+  const added=[];
+  const left8=suffix==='card-two-left8';
+  const sevenMm=left8?inspect(compilePopOutPaths(trial.paths,widePopOutProfile('reverse-depth5-force12-final-three-bridge7'))):null;
+  const widerFive=['final-three-bridge5','final-three-bridge55','final-three-bridge6','final-three-bridge7'].includes(suffix);
+  const targetWidth=suffix==='final-three-bridge7'?140:suffix==='final-three-bridge6'?120:suffix==='final-three-bridge55'?110:100;
+  const fourMm=widerFive?inspect(compilePopOutPaths(trial.paths,widePopOutProfile('reverse-depth5-force12-final-three-bridge4'))):null;
   assert.equal(cards.length,7);
   for(const [i,card] of cards.entries()){
     assert.equal(card.bridges.length,13);
@@ -270,6 +285,52 @@ for(const [suffix,hash] of [
     assert.deepEqual(card.points.at(-1),card.points[0]);
     assert.ok(trial.paths[i].every(([y,x])=>card.points.some(([a,b])=>a===y&&b===x)));
     for(const [n,bridge] of card.bridges.entries()){
+      if(left8){
+        const before=sevenMm[i].bridges[n];
+        const left=Math.min(...trial.paths[i].map(p=>p[1]));
+        if(i===5&&before.endpoints.every(p=>p[1]===left)&&before.length===140){
+          assert.equal(bridge.length,160);
+          assert.equal(bridge.centre,before.centre);
+          assert.ok(bridge.endpoints.every(p=>p[1]===left));
+          added.push(n);
+        }else assert.deepEqual(bridge,before);
+        continue;
+      }
+      if(widerFive){
+        const before=fourMm[i].bridges[n], [a,b]=before.endpoints;
+        const fixed=a[0]===b[0]?0:1, along=1-fixed;
+        const straight=trial.paths[i].filter(p=>p[fixed]===a[fixed]).map(p=>p[along]);
+        const widen=i>=4&&before.length===80&&
+          Math.min(a[along],b[along])-(targetWidth-80)/2>=Math.min(...straight)&&
+          Math.max(a[along],b[along])+(targetWidth-80)/2<=Math.max(...straight);
+        if(widen){
+          assert.equal(bridge.length,targetWidth);
+          assert.equal(bridge.centre,before.centre);
+          assert.ok(bridge.endpoints.every(p=>p[fixed]===a[fixed]));
+          added.push([i,n]);
+        }else assert.deepEqual(bridge,before);
+        continue;
+      }
+      if(finalThree){
+        const before=production[i].bridges[n];
+        const [a,b]=before.endpoints;
+        const path=trial.paths[i];
+        const bottom=Math.max(...path.map(p=>p[0])),right=Math.max(...path.map(p=>p[1]));
+        const isBottom=a[0]===bottom&&b[0]===bottom;
+        const isRight=a[1]===right&&b[1]===right;
+        const along=isBottom?1:0;
+        const straight=path.filter(p=>p[1-along]===(isBottom?bottom:right)).map(p=>p[along]);
+        const widen=i>=4&&(isBottom||isRight)&&
+          Math.min(a[along],b[along])-10>=Math.min(...straight)&&
+          Math.max(a[along],b[along])+10<=Math.max(...straight);
+        if(widen){
+          assert.equal(bridge.length,80);
+          assert.equal(bridge.centre,before.centre);
+          assert.ok(bridge.endpoints.every(p=>p[1-along]===(isBottom?bottom:right)));
+          added.push([i,n,isBottom?'bottom':'right']);
+        }else assert.deepEqual(bridge,before);
+        continue;
+      }
       const left=suffix==='left-bridge4'?i>=4&&[8,9,10].includes(n+1):
         suffix==='left-top-bridge4'&&(i<4?[8,9]:[8,9,10]).includes(n+1);
       const top=suffix==='left-top-bridge4'&&(i<4?[10,11,12,13]:[12,13]).includes(n+1);
@@ -283,13 +344,26 @@ for(const [suffix,hash] of [
       assert.ok(Math.abs(bridge.centre-old[i].bridges[n].centre)<2);
     }
   }
+  if(left8)assert.equal(added.length,3);
+  if(widerFive)assert.deepEqual([4,5,6].map(i=>added.filter(entry=>entry[0]===i).length),[10,10,10]);
+  if(finalThree){
+    assert.equal(added.filter(entry=>entry[2]==='bottom').length,6);
+    assert.equal(added.filter(entry=>entry[2]==='right').length,9);
+  }
   const bytes=Buffer.concat(packets);
-  assert.equal(bytes.length,3486);
+  assert.equal(bytes.length,left8||targetWidth>=120?3516:3486);
   assert.equal(createHash('sha256').update(bytes).digest('hex'),hash);
   if(process.platform==='win32'&&process.env.CARD_STUDIO_PORTRAIT_HELPER){
     const result=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-'+order],
       {input:bytes.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
     assert.equal(result.status,0,result.stderr+' '+result.stdout);
+    if(widerFive){
+      const changed=Buffer.from(bytes);
+      changed[40]^=1;
+      const rejected=spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-'+order],
+        {input:changed.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});
+      assert.notEqual(rejected.status,0);
+    }
   }
 });
 
@@ -368,18 +442,19 @@ test('missing or failed registration, cancellation, scan-only, and uncertain mov
   cancelled.done();
 });
 
-test('Koala 260 production uses the tested tool and helper whitelist for every occupied prefix',()=>{
-  const order='reverse-depth5-force12-left-top-bridge4',profile=widePopOutProfile(order);
+test('Koala 260 production uses the card 2 left-edge override for every occupied prefix',()=>{
+  const order='reverse-depth5-force12-card-two-left8',profile=widePopOutProfile(order);
   for(let count=1;count<=7;count++){
     const plan=planCut({cut_artwork_trial:true,cut_artwork_production:true,artwork_material:'koala-260'},
       [{image_path:'fixture.png',quantity:count}],[]);
+    assert.deepEqual(plan.material_profile,{id:'koala-260',revision:6});
     assert.deepEqual(plan.compensation,{method:'auto',bleed_mm:.5,enlarge:false});
     assert.throws(()=>makeWidePopOutJob(plan,1,'1'.repeat(32),{order:'reverse'}),/supervised wide/);
     const job=makeWidePopOutJob(plan,1,'1'.repeat(32),{order});
     assert.equal(job.tool.force,12);
     assert.equal(job.paths.length,count);
     const bytes=Buffer.concat(compilePopOutPaths(job.paths,profile));
-    assert.equal(bytes.length,498*count);
+    assert.equal(bytes.length,498*count+10*Math.min(count,3));
     if(process.platform==='win32'&&process.env.CARD_STUDIO_PORTRAIT_HELPER){
       const verify=drawing=>spawnSync(process.env.CARD_STUDIO_PORTRAIT_HELPER,['self-test-popout-wide-'+order],
         {input:drawing.toString('base64')+'\n',encoding:'utf8',timeout:5000,windowsHide:true});

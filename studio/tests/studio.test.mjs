@@ -861,3 +861,48 @@ test('real Magic scan corners can be filled square black per deck with per-card 
   [corner]=pixels(await image());assert.deepEqual(corner,[0,0,0,255],'a card can opt in on its own');
   const boot=(await request('/api/bootstrap')).data;const pdf=await fetchLocal(url+`/api/decks/${deck.id}/print.pdf`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':boot.token},body:JSON.stringify({quality:'compact'})});assert.equal(pdf.status,200);
 });
+
+
+test('deck token search, import, upload and print scope stay independent',async t=>{
+  const scan={id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',name:'Treasure',set:'tneo',set_name:'Tokens',collector_number:'1',
+    lang:'en',type_line:'Token Artifact — Treasure',oracle_text:'Sacrifice this token.',colors:[],
+    image_uris:{png:'https://cards.scryfall.io/png/front/fixture.png'}};
+  const image=await import('node:child_process').then(({execFileSync})=>execFileSync(testPython(),['-c',
+    "from PIL import Image; import io,sys; b=io.BytesIO(); Image.new('RGB',(300,420),(3,4,5)).save(b,format='PNG'); sys.stdout.buffer.write(b.getvalue())"]));
+  const {app,request}=await setup(t,{officialFetcher:async url=>{
+    if(url.startsWith('https://cards.scryfall.io/'))return new Response(image,{headers:{'Content-Type':'image/png'}});
+    const parsed=new URL(url);
+    assert.match(parsed.searchParams.get('q'),/t:token game:paper/);
+    assert.equal(parsed.searchParams.get('include_extras'),'true');
+    return Response.json({data:[scan],has_more:false});
+  }});
+  const a=(await request('/api/decks','POST',{name:'Token owner',decklist:'4 Forest'})).data;
+  const b=(await request('/api/decks','POST',{name:'Independent deck',decklist:'1 Island'})).data;
+  const base='/api/decks/'+a.id;
+  const search=await request(base+'/token-search?name=Treasure');
+  assert.equal(search.data.cards[0].type_line,scan.type_line);
+  assert.equal((await request(base+'/tokens','POST',{printing_id:scan.id,quantity:4})).status,201);
+  assert.equal((await request(base+'/tokens','POST',{decklist:'5 Treasure'})).status,201);
+  const uploaded=await request(base+'/tokens','POST',{name:'Treasure',type_line:'Token Artifact — Treasure',
+    quantity:1,art_image:{name:'custom.png',data:'data:image/png;base64,'+image.toString('base64')}});
+  assert.equal(uploaded.status,201,JSON.stringify(uploaded.data));
+  await until(()=>app.store.deck(a.id).cards.every(card=>card.section!=='tokens'||card.active_version_id));
+  const tokens=app.store.deck(a.id).cards.filter(card=>card.section==='tokens');
+  assert.deepEqual(tokens.map(c=>c.quantity).sort((x,y)=>x-y),[1,9]);
+  assert.equal(app.store.deck(b.id).cards.length,1);
+  assert.equal(app.store.listDecks().find(deck=>deck.id===a.id).total_cards,4);
+  const ids=tokens.map(c=>c.id);
+  const print={production_mode:'cut',cut_artwork_trial:true,cut_artwork_production:true,artwork_material:'koala-260',
+    print_tokens_only:true,card_ids:ids,token_quantities:Object.fromEntries(ids.map((id,i)=>[id,i===0?7:1]))};
+  const rendered=await request(base+'/print.pdf','POST',{...print,download_mode:'link'});
+  assert.equal(rendered.status,200,JSON.stringify(rendered.data));
+  const saved=JSON.parse(fs.readFileSync(path.join(app.store.directory,'exports',rendered.data.batch_id+'.json')));
+  assert.deepEqual(saved.plan.pages.map(p=>p.cards.length),[7,1]);
+  assert.equal(saved.plan.material_profile.id,'koala-260');
+  assert.equal(saved.plan.compensation.bleed_mm,.5);
+  assert.match(saved.deck_name,/Tokens/);
+  assert.equal((await request(base+'/print-preview','POST',{include_tokens:false})).data.count,0);
+  const forest=app.store.deck(a.id).cards.find(c=>c.section==='main');
+  assert.equal((await request(base+'/print-preview','POST',{...print,card_ids:[forest.id],token_quantities:{}})).status,400);
+  assert.deepEqual(app.store.deck(a.id).cards.filter(c=>c.section==='tokens').map(c=>c.quantity).sort((x,y)=>x-y),[1,9]);
+});

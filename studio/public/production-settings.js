@@ -6,9 +6,21 @@ const control=(name,label,values,current)=>`<label>${label}<select name="${name}
 const input=(name,label,value,properties='')=>`<label>${label}<input name="${name}" value="${escape(value)}" ${properties}></label>`;
 const profileOptions=settings=>Object.entries(settings.materials).map(([id,p])=>[id,p.name]);
 
+export function bridgeTable(rows,names=[]){
+  if(!rows?.length)return '';
+  return `<table class="bridge-settings-table">
+    <caption>Straight-edge bridges (mm)</caption>
+    <thead><tr><th scope="col">Card</th><th scope="col">Top</th><th scope="col">Right</th><th scope="col">Bottom</th><th scope="col">Left</th></tr></thead>
+    <tbody>${rows.map(({position,top,right,bottom,left})=>`<tr><th scope="row">${escape(position)}
+      ${names[position-1]?`<span>${escape(names[position-1])}</span>`:''}</th>
+      ${[top,right,bottom,left].map(mm=>`<td>${escape(mm)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table><p class="field-hint">Sides are relative to the sheet as loaded. Bridges that cross rounded corners can have different lengths.</p>`;
+}
+
 export async function loadProductionSettings(api){
   let saved=await settingsApi(api,'preferences');
   if(saved.imported||saved.unreadable)return saved;
+  const {artworkBridges}=saved;
   let previous,mode;
   try{
     previous=JSON.parse(localStorage.getItem('card-studio-cut-profiles')||'null');
@@ -16,7 +28,7 @@ export async function loadProductionSettings(api){
   }catch{}
   if(mode||previous?.items?.length)saved=await settingsApi(api,'preferences-import',
     {mode,profiles:previous?.items,active:previous?.active});
-  return saved;
+  return {...saved,artworkBridges};
 }
 
 export class ProductionSettingsPage {
@@ -37,6 +49,7 @@ export class ProductionSettingsPage {
     try{
       this.element.innerHTML='<h1>'+ (this.calibration?'Calibration Center':'Settings')+'</h1><p>Loading saved settings…</p>';
       this.settings=await loadProductionSettings(this.api);
+      this.artworkBridges=this.settings.artworkBridges;
       if(this.abort.signal.aborted)return;
       this.render();
       if(this.calibration)this.history=await calibrationApi(this.api,'history');
@@ -95,6 +108,8 @@ export class ProductionSettingsPage {
           ${input('cut_native_speed','Speed',p.cut_native_speed,'type="number" min="1" max="10" step="1"')}
           ${input('cut_native_passes','Passes',p.cut_native_passes,'type="number" min="1" max="2" step="1"')}
         </div>
+        ${this.artworkBridges?.[id]?.length?`<details><summary>Straight-edge bridges for new jobs</summary>
+          ${bridgeTable(this.artworkBridges[id])}</details>`:''}
         <details><summary>Optional material and layout settings</summary><div class="print-settings-grid">
           ${control('bladeMode','Blade adjustment',[['auto','Automatic after bench check'],['manual','Confirm manually set depth']],p.bladeMode)}
           ${input('cut_sku','Material SKU',p.cut_sku)}
@@ -189,7 +204,9 @@ export class ProductionSettingsPage {
       <iframe title="Calibration test preview" src="${escape(first.view_url)}#toolbar=0"></iframe>
       ${!proof&&(native||popOut)?`<button class="button" data-config-action="native-test">Open cutter test</button> <button class="text-button" data-config-action="new-native-test">Start separate sheet attempt</button>
       ${wide&&plan.count===7?`<button class="text-button" data-config-action="reverse-native-test">Start reverse-order test</button>
-      <button class="text-button" data-config-action="top-row-speed2-test">Start speed-2 top-row trial</button>`:''}<div data-calibration-queue></div>`:''}
+      <button class="text-button" data-config-action="top-row-speed2-test">Start speed-2 top-row trial</button>
+      <button class="text-button" data-config-action="reverse-depth4-test">Start Koala 260 GSM depth-4 trial</button>
+      <button class="text-button" data-config-action="reverse-depth4-force21-test">Start Koala 260 GSM force-21 trial</button>`:''}<div data-calibration-queue></div>`:''}
       <h3>Record this attempt</h3><div class="print-settings-grid">${measure.map(field=>input('measurement_'+field,
         ({width:'Measured width',height:'Measured height',trim:'Largest trim error',alignment:'Alignment error'})[field]+' · mm','','type="number" min="0" step=".01"')).join('')}
       ${!proof?control('registered','Registration',[['','Unmeasured'],['yes','Successful'],['no','Failed']],''):''}
@@ -294,10 +311,10 @@ export class ProductionSettingsPage {
         if(value('evidenceSource'))measurements.evidenceSource=value('evidenceSource');
         this.current=await calibrationApi(this.api,'measure/'+this.current.id,measurements);
         this.renderArtifact();this.history=await calibrationApi(this.api,'history');this.renderHistory();
-      }else if(['native-test','new-native-test','reverse-native-test','top-row-speed2-test'].includes(action)){
-        const popOutOrder=action==='top-row-speed2-test'?'top-row-speed2':action==='reverse-native-test'?'reverse':'forward';
+      }else if(['native-test','new-native-test','reverse-native-test','top-row-speed2-test','reverse-depth4-test','reverse-depth4-force21-test'].includes(action)){
+        const popOutOrder=action==='reverse-depth4-force21-test'?'reverse-depth4-force21':action==='reverse-depth4-test'?'reverse-depth4':action==='top-row-speed2-test'?'top-row-speed2':action==='reverse-native-test'?'reverse':'forward';
         const newAttempt=action!=='native-test';
-        if(newAttempt&&!window.confirm(popOutOrder==='top-row-speed2'?'Start a fresh seven-card sheet at speed 2 in order 7, 6, 5, 4, 1, 2, 3?':
+        if(newAttempt&&!window.confirm(popOutOrder==='reverse-depth4-force21'?'Start a fresh seven-card proof on Koala 260 GSM at depth 4, force 21, in order 7 through 1?':popOutOrder==='reverse-depth4'?'Start a fresh seven-card proof on Koala 260 GSM at depth 4, in order 7 through 1?':popOutOrder==='top-row-speed2'?'Start a fresh seven-card sheet at speed 2 in order 7, 6, 5, 4, 1, 2, 3?':
           popOutOrder==='reverse'?'Start a fresh seven-card sheet with cut order 7 through 1?':
           'Start a distinct attempt for a newly printed physical sheet?'))return;
         const {batch_id}=await calibrationApi(this.api,'test/'+this.current.id,{newAttempt,popOutOrder});
