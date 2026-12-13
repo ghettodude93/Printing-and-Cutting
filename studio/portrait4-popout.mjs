@@ -92,7 +92,12 @@ export const CARD_TWO_LEFT8_ORDER='reverse-depth5-force12-card-two-left8';
 wideProfiles[CARD_TWO_LEFT8_ORDER]=Object.freeze({...wideProfiles[FINAL_THREE_BRIDGE7_ORDER],
   id:'portrait4-v105-letter-popout-wide-'+CARD_TWO_LEFT8_ORDER,
   helperScope:'wide-'+CARD_TWO_LEFT8_ORDER+'-',cardTwoLeftBridgeWidth:160});
-export const isArtworkOrder=order=>order==='reverse'||order===KOALA_260_ORDER||order===FINAL_THREE_BRIDGE5_ORDER||order===FINAL_THREE_BRIDGE55_ORDER||order===FINAL_THREE_BRIDGE6_ORDER||order===FINAL_THREE_BRIDGE7_ORDER||order===CARD_TWO_LEFT8_ORDER;
+export const SPEED4_TRIAL_ORDER='reverse-depth5-force12-card-two-left8-speed4';
+wideProfiles[SPEED4_TRIAL_ORDER]=Object.freeze({...wideProfiles[CARD_TWO_LEFT8_ORDER],
+  id:'portrait4-v105-letter-popout-wide-'+SPEED4_TRIAL_ORDER,
+  helperScope:'wide-'+SPEED4_TRIAL_ORDER+'-',
+  tool:Object.freeze({...wideProfiles[CARD_TWO_LEFT8_ORDER].tool,speed:4})});
+export const isArtworkOrder=order=>order==='reverse'||order===KOALA_260_ORDER||order===FINAL_THREE_BRIDGE5_ORDER||order===FINAL_THREE_BRIDGE55_ORDER||order===FINAL_THREE_BRIDGE6_ORDER||order===FINAL_THREE_BRIDGE7_ORDER||order===CARD_TWO_LEFT8_ORDER||order===SPEED4_TRIAL_ORDER;
 
 export const isArtworkProtocol=id=>Object.entries(wideProfiles).some(([order,profile])=>
   isArtworkOrder(order)&&profile.id===id);

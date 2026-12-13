@@ -16,7 +16,7 @@ const factory=()=>({
     'koala-glossy':material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
     'koala-260':{
       ...material('Koala 260 GSM - Single-sided glossy',5,12,'high','color'),
-      cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat'
+      cut_media_handling:MATLESS_POP_OUT,cut_mat:'No cutting mat',cut_native_speed:'4'
     },
     'koala-matless':{
       ...material('Koala double-sided glossy inkjet cardstock',5,20,'high','color'),
@@ -74,6 +74,7 @@ export class ProductionSettings{
       Object.defineProperty(base.materials,id,{value:cleanProfile(profile,base.materials[id]),enumerable:true,writable:true});
     }
     const upgraded=data.materialMigration===1;
+    base.materials['koala-260'].cut_native_speed='4';
     base.materials['koala-matless'].name='Koala 300 GSM - Double-sided glossy';
     const selected={...base,revision:data.revision,productionMode:enumOf(data.productionMode,['standard','cut'],'standard'),
       capacity:enumOf(data.capacity,['auto','6','7','8','9','custom'],'auto'),

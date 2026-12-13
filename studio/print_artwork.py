@@ -103,7 +103,7 @@ def fill_transparent_corners(image, radius_px):
     return flattened
 
 
-def prepare_artwork(image, size, bleed, options, radius, ppi):
+def prepare_artwork(image, size, bleed, options, radius, ppi, bottom_extra=0):
     # Fit the whole source, filling any aspect-ratio padding with its edge colors.
     if image.mode == 'RGBA':
         scale = min(target / actual for target, actual in zip(size, image.size))
@@ -132,10 +132,10 @@ def prepare_artwork(image, size, bleed, options, radius, ppi):
                 view[:r, :r][outside] = color
         return Image.fromarray(pixels), method, color
     method = 'mirror' if method == 'mirror' else 'edge'
-    if bleed:
+    if bleed or bottom_extra:
         pixels = np.asarray(image)
         # Symmetric means the first pixel beyond the seam matches the edge.
-        image = Image.fromarray(np.pad(pixels, ((bleed, bleed), (bleed, bleed), (0, 0)),
+        image = Image.fromarray(np.pad(pixels, ((bleed, bleed + bottom_extra), (bleed, bleed), (0, 0)),
                                        mode='symmetric' if method == 'mirror' else 'edge'))
     return image, method, None
 
@@ -179,9 +179,9 @@ def split_overlap(a, b, overlap):
     return intersect(overlap, blocked), gap
 
 
-def artwork_regions(trims, colors, printable, exclusions, target=TARGET_MM, black_target=BLACK_TARGET_MM):
+def artwork_regions(trims, colors, printable, exclusions, target=TARGET_MM, black_target=BLACK_TARGET_MM, extensions=None):
     """Return disjoint per-card clips except where compatible dark waste can overlap."""
-    extended = [expand(trim, black_target if color is not None else target)
+    extended = extensions if extensions is not None else [expand(trim, black_target if color is not None else target)
                 for trim, color in zip(trims, colors)]
     regions, conflicts, limited = [], {}, set()
     for i, own in enumerate(trims):

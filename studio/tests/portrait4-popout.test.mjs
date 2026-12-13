@@ -443,15 +443,16 @@ test('missing or failed registration, cancellation, scan-only, and uncertain mov
 });
 
 test('Koala 260 production uses the card 2 left-edge override for every occupied prefix',()=>{
-  const order='reverse-depth5-force12-card-two-left8',profile=widePopOutProfile(order);
+  const order='reverse-depth5-force12-card-two-left8-speed4',profile=widePopOutProfile(order);
   for(let count=1;count<=7;count++){
     const plan=planCut({cut_artwork_trial:true,cut_artwork_production:true,artwork_material:'koala-260'},
       [{image_path:'fixture.png',quantity:count}],[]);
-    assert.deepEqual(plan.material_profile,{id:'koala-260',revision:6});
+    assert.deepEqual(plan.material_profile,{id:'koala-260',revision:7});
     assert.deepEqual(plan.compensation,{method:'auto',bleed_mm:.5,enlarge:false});
     assert.throws(()=>makeWidePopOutJob(plan,1,'1'.repeat(32),{order:'reverse'}),/supervised wide/);
     const job=makeWidePopOutJob(plan,1,'1'.repeat(32),{order});
     assert.equal(job.tool.force,12);
+    assert.equal(job.tool.speed,4);
     assert.equal(job.paths.length,count);
     const bytes=Buffer.concat(compilePopOutPaths(job.paths,profile));
     assert.equal(bytes.length,498*count+10*Math.min(count,3));

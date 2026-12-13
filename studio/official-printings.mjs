@@ -95,7 +95,20 @@ export class OfficialPrintings{
  currentPrintingId(card){const version=card.active_version_id&&this.store.get('SELECT image_path,manifest_path FROM versions WHERE id=?',card.active_version_id);for(const file of [version?.manifest_path,version?.image_path].filter(Boolean)){try{return JSON.parse(fs.readFileSync(path.join(path.dirname(file),'scryfall.json'),'utf8')).id;}catch{}}return null;}
  async firstAvailable(cardId,choice={}){
   const {prefer,treatment,excluded_sets}=artChoice(choice),myRules=prefer==='my-rules',preferred=prefer!=='newest',filtered=treatment!=='any';
-  const legacy=legacyDualLand(this.target(cardId).name);
+  const target=this.target(cardId);
+  const solRing=myRules&&/^Sol Ring$/i.test(target.metadata?.name||target.name);
+  const excludedPrinting=card=>solRing&&card.set==='slc'&&String(card.collector_number)==='46';
+  const legacy=legacyDualLand(target.name);
+  if(solRing){
+   try{
+    const card=await this.checkOfficialPrinting(await this.api('/cards/slc/19'));
+    if(this.matches(target,card)&&card.textless!==true&&!['missing','placeholder'].includes(card.image_status)&&
+      printingFaces(card).every(face=>face.image_uris.png||face.image_uris.large)){
+     this.save(card);
+     return card;
+    }
+   }catch(error){if(error.scryfall_status!==404)throw error;}
+  }
   // Most specific first: preferred printing with the treatment, any printing with the treatment (newest first),
   // then the preferred printing without it, and finally the newest available printing. English before other languages.
   const attempts=legacy?[{unique:'prints'}]:myRules?['fullart','borderless'].map(treatment=>({unique:'prints',treatment})):
@@ -109,15 +122,16 @@ export class OfficialPrintings{
     for(const item of result.cards){
      if(myRules&&attempt.treatment&&!(attempt.treatment==='fullart'?item.full_art===true:item.border_color==='borderless'))continue;
      const printing=await this.printing(item.id);
+     if(excludedPrinting(printing))continue;
      if((!myRules||printing.textless!==true)&&!['missing','placeholder'].includes(printing.image_status)&&printingFaces(printing).every(face=>face.image_uris.png||face.image_uris.large))return printing;
     }
     if(!result.has_more)break;page++;
    }while(page<=100);
   }
   if(!legacy){
-   const target=this.target(cardId),oracle=target.metadata.oracle_id;
+   const oracle=target.metadata.oracle_id;
    if(oracle)for(const card of await this.exclusivePrintings(`oracleid:${oracle}`,excluded_sets,{allowExclusiveUniversesBeyond:myRules})){
-    if((!myRules||card.textless!==true)&&this.matches(target,card)&&!['missing','placeholder'].includes(card.image_status)&&
+    if(!excludedPrinting(card)&&(!myRules||card.textless!==true)&&this.matches(target,card)&&!['missing','placeholder'].includes(card.image_status)&&
       printingFaces(card).every(face=>face.image_uris.png||face.image_uris.large))return card;
    }
   }

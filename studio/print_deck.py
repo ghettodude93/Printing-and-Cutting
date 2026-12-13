@@ -101,6 +101,9 @@ def prepare_image(task):
     compensation = p.get('compensation')
     extended = compensation and compensation['method'] != 'off'
     corrected = compensation and (extended or compensation['enlarge'])
+    bottom_extra = p.get('artwork_bottom_bleed_mm', 0) if extended else 0
+    if bottom_extra:
+        settings['artwork_bottom_bleed_mm'] = bottom_extra
     if corrected:
         settings.update(compensation=compensation, radius=p['radius'])
     key = hashlib.sha256(json.dumps([CACHE_VERSION, str(Path(source).resolve()), stat.st_size,
@@ -134,7 +137,8 @@ def prepare_image(task):
             if extended:
                 corner_review = opaque_white_corners(original, p['radius'] * native_ppi / 25.4)
             if corrected:
-                image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target)
+                image, method, color = prepare_artwork(image, (width, height), bx, compensation, p['radius'], target,
+                                                      round(bottom_extra / 25.4 * target))
             else:
                 image = ImageOps.pad(image, (width, height), method=Image.Resampling.LANCZOS, color='white')
             if not corrected and (bx or by):
@@ -256,12 +260,13 @@ def draw_cut_sheet(pdf, page, p, prepared):
             pdf.clipPath(clip, stroke=0, fill=0)
             if resource['color'] is not None:
                 pdf.setFillColorRGB(*(value / 255 for value in resource['color']))
-                pdf.rect((trim['x']-black_target) * mm, (p['height']-trim['y']-trim['h']-black_target) * mm,
-                         (trim['w']+2*black_target) * mm, (trim['h']+2*black_target) * mm, stroke=0, fill=1)
+                left, top, right, bottom = extended_box(card, p, black_target)
+                pdf.rect(left * mm, (p['height']-bottom) * mm,
+                         (right-left) * mm, (bottom-top) * mm, stroke=0, fill=1)
                 b = trim
             else:
-                b = dict(x=trim['x']-target, y=trim['y']-target,
-                         w=trim['w']+2*target, h=trim['h']+2*target)
+                left, top, right, bottom = extended_box(card, p, target)
+                b = dict(x=left, y=top, w=right-left, h=bottom-top)
         angle = card['rotation']
         rotated = angle in (90, 270)
         w, h = (b['h'], b['w']) if rotated else (b['w'], b['h'])
@@ -286,10 +291,24 @@ def extension_limits(p):
     return (TARGET_MM, BLACK_TARGET_MM) if limit is None else (limit, limit)
 
 
+def extended_box(card, p, bleed):
+    left, top, right, bottom = box(card['trim'])
+    extra = p.get('artwork_bottom_bleed_mm', 0)
+    angle = card['rotation']
+    return (left-bleed-(extra if angle == 90 else 0),
+            top-bleed-(extra if angle == 180 else 0),
+            right+bleed+(extra if angle == 270 else 0),
+            bottom+bleed+(extra if angle == 0 else 0))
+
+
 def artwork_layout(page, p, prepared):
     colors = [prepared.get(entry['image_path'], {}).get('color') for _, entry in page]
+    target, black_target = extension_limits(p)
+    extensions = [extended_box(card, p, black_target if color is not None else target)
+                  for (card, _), color in zip(page, colors)]
     return artwork_regions([box(card['trim']) for card, _ in page], colors, box(p['printable']),
-                           list(map(box, p['exclusions'])) if page.side == 'first' else [], *extension_limits(p))
+                           list(map(box, p['exclusions'])) if page.side == 'first' else [],
+                           extensions=extensions)
 
 
 def artwork_report(page, p, prepared):

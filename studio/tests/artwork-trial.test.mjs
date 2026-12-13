@@ -205,7 +205,7 @@ test('imported artwork renders, previews, queues to Epson and cuts only through 
     const jobDetail=await readJob();
     assert.equal(jobDetail.artworkProduction,true);
     assert.equal(jobDetail.reversePopOut,true);
-    assert.equal(jobDetail.popOutOrder,'reverse-depth5-force12-card-two-left8');
+    assert.equal(jobDetail.popOutOrder,'reverse-depth5-force12-card-two-left8-speed4');
     assert.equal(jobDetail.artworkPrinter,printer.name);
     assert.deepEqual(jobDetail.sheets.map(s=>s.cards.length),[7,2]);
     assert.equal((await post('production/artwork-hardware',{checkEmpty:true})).cutter,'ready');

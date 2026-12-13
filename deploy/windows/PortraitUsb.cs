@@ -304,8 +304,10 @@ internal static class PortraitUsb
         private bool firmwareRequested,firmware,waiting,ready,sawMotion,postScanReady,toolPending,autoBlade;
         private string registration;
 
-        public PopOutBench(bool cutting,bool wide=false,PopOutOrder order=PopOutOrder.Forward)
+        private readonly bool speed4Trial;
+        public PopOutBench(bool cutting,bool wide=false,PopOutOrder order=PopOutOrder.Forward,bool speed4Trial=false)
         {
+            this.speed4Trial=speed4Trial;
             this.cutting=cutting; this.wide=wide; this.order=order;
         }
 
@@ -319,6 +321,7 @@ internal static class PortraitUsb
             if (wide && index==1) return "TB99|TB52,2|TB51,200|TB53,10|TB55,1|APS|TB123,4888,3918,118,118";
             string force=order==PopOutOrder.ReverseDepth5Force10 ? "FX10" : (order==PopOutOrder.ReverseDepth5Force12 || order==PopOutOrder.ReverseDepth5Force12Bridge3 || order==PopOutOrder.ReverseDepth5Force12LeftBridge4 || order==PopOutOrder.ReverseDepth5Force12LeftTopBridge4 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 || order==PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 || order==PopOutOrder.ReverseDepth5Force12CardTwoLeft8) ? "FX12" : order==PopOutOrder.ReverseDepth5Force15 ? "FX15" : order==PopOutOrder.ReverseDepth4Force28 ? "FX28" : order==PopOutOrder.ReverseDepth4Force25 ? "FX25" : order==PopOutOrder.ReverseDepth4Force23 ? "FX23" : order==PopOutOrder.ReverseDepth4Force21 ? "FX21" : "FX20";
             if (wide && index==3) return "\\0,0|Z4888,3918|"+force+",TJ0";
+            if (speed4Trial && (index==4 || index==5)) return ("!4"+Steps[index].Substring(2)).Replace("FX20",force);
             if (index==4 && force!="FX20") return Steps[index].Replace("FX20",force);
             if (order==PopOutOrder.TopRowSpeed2 && (index==4 || index==5)) return "!2"+Steps[index].Substring(2);
             if ((order==PopOutOrder.ReverseDepth4 || order==PopOutOrder.ReverseDepth4Force21 || order==PopOutOrder.ReverseDepth4Force23 || order==PopOutOrder.ReverseDepth4Force25 || order==PopOutOrder.ReverseDepth4Force28) && index==5) return Steps[index].Replace("TF5,1","TF4,1");
@@ -472,9 +475,9 @@ internal static class PortraitUsb
             if (!value) throw new IOException("Supervised Pop Out gate self-test failed.");
         }
 
-        public static void SelfTest(byte[] drawing,bool wide=false,PopOutOrder order=PopOutOrder.Forward)
+        public static void SelfTest(byte[] drawing,bool wide=false,PopOutOrder order=PopOutOrder.Forward,bool speed4Trial=false)
         {
-            var gate=new PopOutBench(true,wide,order);
+            var gate=new PopOutBench(true,wide,order,speed4Trial);
             var query=new byte[]{27,5};
             Check(!gate.Permit(Framed("FG")));
             var invalid=(byte[])drawing.Clone(); invalid[30]^=1;
@@ -515,7 +518,7 @@ internal static class PortraitUsb
                 if (i==3 || i==4) Check(!gate.Permit(Framed(gate.Step(i).Contains("FX10") ? gate.Step(i).Replace("FX10","FX12") : gate.Step(i).Contains("FX12") ? gate.Step(i).Replace("FX12","FX15") : gate.Step(i).Contains("FX15") ? gate.Step(i).Replace("FX15","FX20") : gate.Step(i).Contains("FX28") ? gate.Step(i).Replace("FX28","FX25") : gate.Step(i).Contains("FX25") ? gate.Step(i).Replace("FX25","FX23") : gate.Step(i).Contains("FX23") ? gate.Step(i).Replace("FX23","FX21") : gate.Step(i).Contains("FX21") ? gate.Step(i).Replace("FX21","FX20") : gate.Step(i).Replace("FX20","FX21"))));
                 if (i==4 || i==5)
                 {
-                    string wrong=order==PopOutOrder.TopRowSpeed2 ? Steps[i] : "!2"+Steps[i].Substring(2);
+                    string wrong=speed4Trial ? "!3"+gate.Step(i).Substring(2) : "!4"+gate.Step(i).Substring(2);
                     Check(!gate.Permit(Framed(wrong)));
                 }
                 Check(gate.Permit(Framed(gate.Step(i))));
@@ -540,7 +543,7 @@ internal static class PortraitUsb
             }
             Check(!gate.Permit(Framed(Steps[0])));
 
-            gate=new PopOutBench(false,wide,order);
+            gate=new PopOutBench(false,wide,order,speed4Trial);
             Check(gate.Permit(Framed("FG"))); gate.Observe(Framed("Portrait 4 V1.05"));
             Check(gate.Permit(query)); gate.Observe(Framed("0"));
             for (int i=0;i<3;i++) Check(gate.Permit(Framed(gate.Step(i))));
@@ -572,9 +575,10 @@ internal static class PortraitUsb
         try
         {
             if (args.Length==1 && (args[0]=="self-test-popout" || args[0]=="self-test-popout-wide" ||
-                args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge7" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge6" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge55" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge5" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" || args[0]=="self-test-popout-wide-reverse-depth5-force10" || args[0]=="self-test-popout-wide-reverse-depth5-force12" || args[0]=="self-test-popout-wide-reverse-depth5-force15" || args[0]=="self-test-popout-wide-reverse-depth4-force28" || args[0]=="self-test-popout-wide-reverse-depth4-force25" || args[0]=="self-test-popout-wide-reverse-depth4-force23" || args[0]=="self-test-popout-wide-reverse-depth4-force21" || args[0]=="self-test-popout-wide-reverse-depth4" || args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
+                args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8-speed4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge7" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge6" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge55" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge5" || args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-top-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-left-bridge4" || args[0]=="self-test-popout-wide-reverse-depth5-force12-bridge3" || args[0]=="self-test-popout-wide-reverse-depth5-force10" || args[0]=="self-test-popout-wide-reverse-depth5-force12" || args[0]=="self-test-popout-wide-reverse-depth5-force15" || args[0]=="self-test-popout-wide-reverse-depth4-force28" || args[0]=="self-test-popout-wide-reverse-depth4-force25" || args[0]=="self-test-popout-wide-reverse-depth4-force23" || args[0]=="self-test-popout-wide-reverse-depth4-force21" || args[0]=="self-test-popout-wide-reverse-depth4" || args[0]=="self-test-popout-wide-reverse" || args[0]=="self-test-popout-wide-top-row-speed2"))
             {
-                var orderTest=args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8" ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 :
+                bool speed4Test=args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8-speed4";
+                var orderTest=(speed4Test || args[0]=="self-test-popout-wide-reverse-depth5-force12-card-two-left8") ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge7" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge6" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 :
                     args[0]=="self-test-popout-wide-reverse-depth5-force12-final-three-bridge55" ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 :
@@ -596,7 +600,7 @@ internal static class PortraitUsb
                 bool wideTest=args[0]!="self-test-popout";
                 var input=Console.ReadLine();
                 if (input==null || input.Length>(wideTest ? 4700 : 700)) throw new IOException("Supply the fixed Pop Out state-test specimen.");
-                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest,orderTest);
+                PopOutBench.SelfTest(Convert.FromBase64String(input),wideTest,orderTest,speed4Test);
                 Reply("OK"); return 0;
             }
             if (args.Length==1 && args[0]=="self-test")
@@ -635,12 +639,13 @@ internal static class PortraitUsb
             bool finalThreeBridge6 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge6-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge6-cut");
             bool finalThreeBridge7 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge7-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-final-three-bridge7-cut");
             bool cardTwoLeft8 = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-cut");
-            var order= cardTwoLeft8 ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 : finalThreeBridge7 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 : finalThreeBridge6 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 : finalThreeBridge55 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 : finalThreeBridge5 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 : finalThreeBridge4 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 : leftTopBridge4 ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 : leftBridge4 ? PopOutOrder.ReverseDepth5Force12LeftBridge4 : bridge3 ? PopOutOrder.ReverseDepth5Force12Bridge3 : force10 ? PopOutOrder.ReverseDepth5Force10 : force12 ? PopOutOrder.ReverseDepth5Force12 : force15 ? PopOutOrder.ReverseDepth5Force15 : force28 ? PopOutOrder.ReverseDepth4Force28 : force25 ? PopOutOrder.ReverseDepth4Force25 : force23 ? PopOutOrder.ReverseDepth4Force23 : force21 ? PopOutOrder.ReverseDepth4Force21 : depth4 ? PopOutOrder.ReverseDepth4 : speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
+            bool speed4Trial = args.Length==2 && (args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-speed4-scan" || args[0]=="bench-popout-wide-reverse-depth5-force12-card-two-left8-speed4-cut");
+            var order= (cardTwoLeft8 || speed4Trial) ? PopOutOrder.ReverseDepth5Force12CardTwoLeft8 : finalThreeBridge7 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge7 : finalThreeBridge6 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge6 : finalThreeBridge55 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge55 : finalThreeBridge5 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge5 : finalThreeBridge4 ? PopOutOrder.ReverseDepth5Force12FinalThreeBridge4 : leftTopBridge4 ? PopOutOrder.ReverseDepth5Force12LeftTopBridge4 : leftBridge4 ? PopOutOrder.ReverseDepth5Force12LeftBridge4 : bridge3 ? PopOutOrder.ReverseDepth5Force12Bridge3 : force10 ? PopOutOrder.ReverseDepth5Force10 : force12 ? PopOutOrder.ReverseDepth5Force12 : force15 ? PopOutOrder.ReverseDepth5Force15 : force28 ? PopOutOrder.ReverseDepth4Force28 : force25 ? PopOutOrder.ReverseDepth4Force25 : force23 ? PopOutOrder.ReverseDepth4Force23 : force21 ? PopOutOrder.ReverseDepth4Force21 : depth4 ? PopOutOrder.ReverseDepth4 : speed2 ? PopOutOrder.TopRowSpeed2 : reverse ? PopOutOrder.Reverse : PopOutOrder.Forward;
             bool wide = order!=PopOutOrder.Forward || (args.Length==2 && (args[0]=="bench-popout-wide-scan" || args[0]=="bench-popout-wide-cut"));
             bool bench = wide || (args.Length==2 && (args[0]=="bench-popout-scan" || args[0]=="bench-popout-cut"));
             if (bench && Environment.GetEnvironmentVariable("CARD_STUDIO_POPOUT_BENCH_CHILD")!=args[1]+":"+args[0])
                 throw new IOException("A supervised local Card Studio session is required.");
-            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide,order) : null;
+            var gate=bench ? new PopOutBench(args[0].EndsWith("-cut",StringComparison.Ordinal),wide,order,speed4Trial) : null;
             bool pipes = bench || (args.Length==1 && args[0]=="list-popout") || (args.Length==2 && args[0]=="probe-popout");
             var devices = Devices(pipes ? UsbDevice : UsbPrint);
             if (args.Length==1 && (args[0]=="list" || pipes))

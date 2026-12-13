@@ -121,7 +121,7 @@ export class Production{
   listArtwork(){
     return this.store.all(`SELECT b.id,b.label,b.created_at,s.state FROM cut_batches b
       JOIN cut_sheets s ON s.batch_id=b.id AND s.number=1
-      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder') IN ('reverse','reverse-depth5-force12-left-top-bridge4','reverse-depth5-force12-final-three-bridge5','reverse-depth5-force12-final-three-bridge55','reverse-depth5-force12-final-three-bridge6','reverse-depth5-force12-final-three-bridge7','reverse-depth5-force12-card-two-left8')
+      WHERE json_extract(b.scope,'$.artworkTrial')=1 AND json_extract(b.scope,'$.popOutOrder') IN ('reverse','reverse-depth5-force12-left-top-bridge4','reverse-depth5-force12-final-three-bridge5','reverse-depth5-force12-final-three-bridge55','reverse-depth5-force12-final-three-bridge6','reverse-depth5-force12-final-three-bridge7','reverse-depth5-force12-card-two-left8','reverse-depth5-force12-card-two-left8-speed4')
       AND NOT EXISTS (SELECT 1 FROM cut_removed_history r WHERE r.batch_id=b.id)
       ORDER BY b.created_at DESC,b.id DESC LIMIT 30`);
   }
