@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {compareScenes} from '../public/scenes.js';
 import {analyzeDeck,cardData,manaValue,cardRoles} from '../public/analysis.js';
+import {cutOptions} from '../public/print-cut.js';
 
 function interfaceHarness(){
   const elements=new Map();
   const element=selector=>{if(!elements.has(selector))elements.set(selector,{innerHTML:'',showModal(){},close(){},addEventListener(){}});return elements.get(selector);};
-  const context=vm.createContext({document:{querySelector:element,addEventListener(){}},window:{addEventListener(){}},location:{hash:'#library'},setTimeout:()=>0,clearTimeout(){},console,URL,Set,Map,Date,analyzeDeck,cardData,manaValue,cardRoles,compareScenes});
-  const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\n/gm,'');
+  const context=vm.createContext({document:{querySelector:element,addEventListener(){}},window:{addEventListener(){}},location:{hash:'#library'},setTimeout:()=>0,clearTimeout(){},console,URL,Set,Map,Date,analyzeDeck,cardData,manaValue,cardRoles,compareScenes,cutOptions,initializeCutForm(){}});
+  const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\r?\n/gm,'');
   vm.runInContext(source+'\nglobalThis.ui={state,renderShell,renderLibrary,renderDeck,renderQueue,renderDrawer,newDeck,deckStyle,appearanceControls,visibleCards,stackedCards,renderFrames,generationDialog,frameDeckSourceForm,downloadPrint,restorePrintHistory,showPrintDownload,setFramePreviewImage};',context);
   const ui=context.ui;ui.state.bootstrap={codex:{signed_in:true},paused:false};
   return {ui,context,html:selector=>element(selector).innerHTML};
@@ -19,11 +20,14 @@ const card={id:'card-1',deck_id:'deck-1',name:'Sol Ring',quantity:2,section:'com
 test('print dialog offers separate physical faces while retaining a single library card',async()=>{
  const {ui,context}=interfaceHarness();
  ui.state.deck={id:'deck-1',name:'Two faces',cards:[card]};
- vm.runInContext("modal=(title,body)=>{globalThis.printDialog=body;};updatePrintPreview=()=>{};restorePrintHistory=()=>{};",context);
+ const form=context.document.querySelector('#print-form');
+ form.elements={include_tokens:{checked:false},print_scope:{value:'all'}};
+ vm.runInContext("modal=(title,body)=>{globalThis.printDialog=body;};updatePrintPreview=()=>{};restorePrintHistory=()=>{document.querySelector('#print-form').elements.include_tokens.checked=true;};",context);
  await vm.runInContext('printDeck()',context);
  assert.match(context.printDialog,/<option value="separate">Each face as a separate card<\/option>/);
  assert.match(context.printDialog,/Print those sheets single-sided/);
  assert.equal(ui.state.deck.cards.length,1);
+ assert.equal(form.elements.include_tokens.checked,false);
 });
 
 test('print downloads reject stale servers and stream completed exports without buffering a Blob',async()=>{
@@ -90,8 +94,16 @@ test('independent builder filters and type stacks retain quantities and token gr
   const {ui,html}=interfaceHarness();
   ui.state.deck={name:'Stacked builder',cards:[card,{...card,id:'forest',name:'Forest',quantity:8,section:'main',metadata:{type_line:'Basic Land — Forest',mana_cost:'',colors:[],cmc:0},summary:{}},{...card,id:'cat-token',name:'Cat',section:'tokens',entry_kind:'token',metadata:{type_line:'Token Creature — Cat',colors:['G']},summary:{}}]};
   ui.state.typeFilter='Land';assert.equal(ui.visibleCards().length,1);
-  ui.state.typeFilter='all';ui.state.colorFilter='G';assert.equal(ui.visibleCards()[0].name,'Cat');
-  ui.state.colorFilter='all';ui.state.layout='stacked';ui.renderDeck();assert.match(html('#content'),/stacked-grid/);assert.match(html('#content'),/Tokens/);assert.match(html('#content'),/×8/);assert.match(html('#content'),/filter-color/);
+  ui.state.typeFilter='all';ui.state.colorFilter='G';assert.equal(ui.visibleCards().length,0);
+  ui.state.deckTab='tokens';
+  assert.deepEqual(Array.from(ui.visibleCards(),c=>c.name),['Cat']);
+  ui.state.colorFilter='all';ui.state.layout='stacked';ui.renderDeck();
+  assert.match(html('#content'),/Import Token List/);
+  assert.match(html('#content'),/stack-card[\s\S]*aria-label="Open Cat"/);
+  assert.doesNotMatch(html('#content'),/aria-label="Open Forest"/);
+  ui.state.deckTab='cards';ui.renderDeck();
+  assert.match(html('#content'),/stacked-grid/);assert.match(html('#content'),/×8/);assert.match(html('#content'),/filter-color/);
+  assert.doesNotMatch(html('#content'),/aria-label="Open Cat"/);
   ui.state.frameSets=[{id:'builtin-v2.4',name:'Classic Borderless',builtin:true,status:'ready',brief:'Built in'}];ui.renderFrames();assert.match(html('#content'),/FRAME STUDIO/);assert.match(html('#content'),/Planeswalkers/);
 });
 

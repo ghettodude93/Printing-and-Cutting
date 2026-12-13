@@ -11,7 +11,6 @@ transparent frame overlay, translucent panels included.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import io
 import json
@@ -22,13 +21,41 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
+
+
+@contextmanager
+def cache_lock(filename):
+    # Every process locks the same byte. Closing the descriptor releases it.
+    with open(filename, 'a+b') as lock:
+        if os.name == 'nt':
+            deadline = time.monotonic() + 660
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (13, 36) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
 
 ROOT = Path(__file__).resolve().parent.parent
 PACK = Path(os.environ.get('CARDSTUDIO_MSE_PACK', ROOT/'vendor/Full-Magic-Pack'))
@@ -229,6 +256,8 @@ def template(style_id):
 def home():
     if os.environ.get('CARDSTUDIO_MSE_HOME'):
         return Path(os.environ['CARDSTUDIO_MSE_HOME'])
+    if os.name == 'nt':
+        return Path(os.environ['LOCALAPPDATA'])/'CardStudio/mse'
     try:
         local = subprocess.run(['cmd.exe', '/c', 'echo %LOCALAPPDATA%'], capture_output=True, text=True, timeout=20, cwd='/mnt/c').stdout.strip()
         return Path(subprocess.run(['wslpath', '-u', local], capture_output=True, text=True, timeout=20).stdout.strip())/'CardStudio/mse'
@@ -237,6 +266,8 @@ def home():
 
 
 def windows_path(path):
+    if os.name == 'nt':
+        return str(Path(path).resolve())
     converter = 'winepath' if os.environ.get('CARDSTUDIO_MSE_WINE') else 'wslpath'
     return subprocess.run([converter, '-w', str(path)], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -345,8 +376,7 @@ def sync(style_ids):
             shutil.copyfile(source, copy)
     packages = sorted({p for s in style_ids for p in dependencies(s)})
     # Studio imports and gallery previews run in separate processes; only one may refresh the cache at a time.
-    with open(target/'.sync-lock', 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with cache_lock(target/'.sync-lock'):
         for package in packages:
             refresh(package, target)
     return packages
@@ -396,7 +426,7 @@ def install_fonts():
             registry.append(json.dumps(f'{label} ({kind})', ensure_ascii=False)+'='+json.dumps(wine_target+'\\'+copy.name, ensure_ascii=False))
         else:
             subprocess.run(windows_command('reg.exe', 'add', key, '/v', f'{label} ({kind})', '/t', 'REG_SZ', '/d', windows_path(copy), '/f'),
-                           capture_output=True, check=True, cwd='/mnt/c')
+                           capture_output=True, check=True, cwd=target if os.name == 'nt' else '/mnt/c')
         installed.append(path)
     if wine and registry:
         registry_file = target/'card-studio-fonts.reg'
@@ -579,8 +609,7 @@ def run_mse(set_text, images, zoom, symbol):
             z.writestr('symbol1', symbol)
             for key, data in images.items():
                 z.writestr(key, data)
-        with open(target/'.render-lock', 'w') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with cache_lock(target/'.render-lock'):
             result = subprocess.run(windows_command(target/'magicseteditor.com', '--export', name, 'card.mse-set', 'out.txt'),
                                     cwd=job, capture_output=True, text=True, timeout=600)
         outputs = sorted((job/'out-files').glob('card*.png'), key=lambda p: int(re.sub(r'\D', '', p.stem)))

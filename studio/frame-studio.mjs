@@ -1,3 +1,4 @@
+import {pythonExecutable} from './python-runtime.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -105,23 +106,23 @@ export class FrameStudio{
     if(this.livePreviewChildren.size>=2)throw new Error('A preview is rendering. Try again in a moment.');
     const request={name:set.name,config_path:version.config_path,controls:frameControls(data.controls||{}),context:previewContext(data.context)};
     if(data.art_version_id){const art=this.artCandidates(request.context.layout,data.art_set_id||'').rows.find(r=>r.id===data.art_version_id);if(!art)throw new Error('That artwork is not available for this card structure. Shuffle to choose another.');request.art_path=art.art_path;}
-    return new Promise((resolve,reject)=>{const child=execFile(this.options.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(this.root,'studio/preview_frame_edit.py')],{cwd:this.root,timeout:30000,maxBuffer:8000000},(error,stdout,stderr)=>{this.livePreviewChildren.delete(child);if(error){const interrupted=this.closed||error.killed||error.signal;const failure=new Error(interrupted?'The preview renderer was interrupted. Please retry in a moment.':stderr.trim().split('\n').at(-1)||error.message);failure.status=interrupted?503:400;return reject(failure);}try{resolve(JSON.parse(stdout));}catch(e){reject(e);}});this.livePreviewChildren.add(child);child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(request));});
+    return new Promise((resolve,reject)=>{const child=execFile(this.options.python||pythonExecutable(this.root),[path.join(this.root,'studio/preview_frame_edit.py')],{cwd:this.root,timeout:30000,maxBuffer:8000000},(error,stdout,stderr)=>{this.livePreviewChildren.delete(child);if(error){const interrupted=this.closed||error.killed||error.signal;const failure=new Error(interrupted?'The preview renderer was interrupted. Please retry in a moment.':stderr.trim().split('\n').at(-1)||error.message);failure.status=interrupted?503:400;return reject(failure);}try{resolve(JSON.parse(stdout));}catch(e){reject(e);}});this.livePreviewChildren.add(child);child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(request));});
   }
   makeDefault(setId){this.snapshot(setId);this.store.run("INSERT INTO settings(key,value) VALUES('default_frame_set',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",setId);this.notify();return this.detail(setId);}
   ensureIncludedPreviews(){
     const version=this.store.get('SELECT * FROM frame_versions WHERE id=?','included-v1');
     const validation=path.join(version.directory,'previews','validation.json');if(fs.existsSync(validation)&&FRAME_LAYOUTS.every(k=>JSON.parse(fs.readFileSync(validation,'utf8')).layouts.includes(k)))return Promise.resolve();
     if(this.includedPreviewTask)return this.includedPreviewTask;
-    this.includedPreviewTask=new Promise((resolve,reject)=>{this.includedPreviewChild=execFile(this.options.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(this.root,'studio/verify_template.py'),'--builtin',version.directory],{cwd:this.root,timeout:120000,maxBuffer:2000000},error=>{this.includedPreviewChild=null;this.includedPreviewTask=null;error?reject(error):resolve();});});return this.includedPreviewTask;
+    this.includedPreviewTask=new Promise((resolve,reject)=>{this.includedPreviewChild=execFile(this.options.python||pythonExecutable(this.root),[path.join(this.root,'studio/verify_template.py'),'--builtin',version.directory],{cwd:this.root,timeout:120000,maxBuffer:2000000},error=>{this.includedPreviewChild=null;this.includedPreviewTask=null;error?reject(error):resolve();});});return this.includedPreviewTask;
   }
   ensureVariant(version,filename){
     const destination=path.join(version.directory,'previews',filename);if(fs.existsSync(destination))return Promise.resolve();
-    const matrix=filename==='colour-matrix.jpg'||filename.startsWith('colour-'),baseline=filename.match(/^(adventure|prepare|saga)(?:\.frame)?\.png$/); if(baseline){const baseKey=version.id+'/'+baseline[1];if(this.previewTasks.has(baseKey))return this.previewTasks.get(baseKey);const args=[path.join(this.root,'studio/render_frame_preview.py'),version.config_path||'--builtin',version.directory,'layout',baseline[1]];const promise=this.previewChain.then(()=>new Promise((resolve,reject)=>{this.cachePreviewChild=execFile(this.options.python||process.env.CARDFORGE_PYTHON||'python3',args,{cwd:this.root,timeout:120000,maxBuffer:1000000},error=>{this.cachePreviewChild=null;error?reject(error):resolve();});}));this.previewChain=promise.catch(()=>{});this.previewTasks.set(baseKey,promise);promise.finally(()=>this.previewTasks.delete(baseKey)).catch(()=>{});return promise;}
+    const matrix=filename==='colour-matrix.jpg'||filename.startsWith('colour-'),baseline=filename.match(/^(adventure|prepare|saga)(?:\.frame)?\.png$/); if(baseline){const baseKey=version.id+'/'+baseline[1];if(this.previewTasks.has(baseKey))return this.previewTasks.get(baseKey);const args=[path.join(this.root,'studio/render_frame_preview.py'),version.config_path||'--builtin',version.directory,'layout',baseline[1]];const promise=this.previewChain.then(()=>new Promise((resolve,reject)=>{this.cachePreviewChild=execFile(this.options.python||pythonExecutable(this.root),args,{cwd:this.root,timeout:120000,maxBuffer:1000000},error=>{this.cachePreviewChild=null;error?reject(error):resolve();});}));this.previewChain=promise.catch(()=>{});this.previewTasks.set(baseKey,promise);promise.finally(()=>this.previewTasks.delete(baseKey)).catch(()=>{});return promise;}
     const key=version.id+'/'+(matrix?'matrix':filename);if(this.previewTasks.has(key))return this.previewTasks.get(key);
     const match=filename.match(/^([a-z_]+)\.(W|U|B|R|G|C|M|WU|UB|BR|RG|GW|WB|UR|BG|RW|GU)\.(normal|legendary)\.(plain|alias)\.png$/);
     if(!matrix&&(!match||!FRAME_LAYOUTS.includes(match[1])))throw new Error('Invalid preview variant.');
     const args=[path.join(this.root,'studio/render_frame_preview.py'),version.config_path||'--builtin',version.directory,...(matrix?['matrix']:match.slice(1))];
-    const promise=this.previewChain.then(()=>new Promise((resolve,reject)=>{this.cachePreviewChild=execFile(this.options.python||process.env.CARDFORGE_PYTHON||'python3',args,{cwd:this.root,timeout:180000,maxBuffer:1000000},error=>{this.cachePreviewChild=null;error?reject(error):resolve();});}));
+    const promise=this.previewChain.then(()=>new Promise((resolve,reject)=>{this.cachePreviewChild=execFile(this.options.python||pythonExecutable(this.root),args,{cwd:this.root,timeout:180000,maxBuffer:1000000},error=>{this.cachePreviewChild=null;error?reject(error):resolve();});}));
     this.previewChain=promise.catch(()=>{});this.previewTasks.set(key,promise);promise.finally(()=>this.previewTasks.delete(key)).catch(()=>{});return promise;
   }
   create(data){const name=cleanText(data.name,120),brief=cleanText(data.brief,20000),controls=frameControls(data.controls||{});if(!name||!brief)throw new Error('Give the frame set a name and describe its design.');const source=frameDeckSource(this.store,data.deck_art_set_id);const setId=id();this.store.run('INSERT INTO frame_sets(id,name,brief,created_at,controls,deck_art_set_id,brief_fields,reference) VALUES(?,?,?,?,?,?,?,?)',setId,name,brief,now(),JSON.stringify(controls),source?.set.id||'',JSON.stringify(briefFields(data.brief_fields||{})),JSON.stringify(frameReference(this,data.reference)));return this.generate(setId,{brief,controls,options:data.options,decoration_inputs:data.decoration_inputs});}
@@ -172,7 +173,7 @@ export class FrameStudio{
   }
   snapshotOrNull(setId){try{return this.snapshot(setId);}catch{return null;}}
   // Magic Set Editor templates (Full Magic Pack): a browsable catalogue, rendered gallery previews and one-click import.
-  get python(){return this.options.python||process.env.CARDFORGE_PYTHON||'python3';}
+  get python(){return this.options.python||pythonExecutable(this.root);}
   get msePreviews(){return path.join(this.store.directory,'mse','previews');}
   async templateCatalog(){
     if(!this.catalogTask)this.catalogTask=new Promise((resolve,reject)=>execFile(this.python,[path.join(this.root,'studio/mse_frames.py'),'catalog'],{cwd:this.root,timeout:300000,maxBuffer:20000000},(error,stdout,stderr)=>{if(error){this.catalogTask=null;return reject(new Error(stderr.trim().split('\n').at(-1)||error.message));}resolve(JSON.parse(stdout));}));
@@ -230,7 +231,7 @@ export class FrameStudio{
         const contexts=[req.visual_edits.context,...req.visual_edits.annotations.map(a=>previewContext(a))],unique=[...new Map(contexts.map(c=>[JSON.stringify(c),c])).values()];req.review_images=[];
         for(const [i,context]of unique.entries()){
           const input=path.join(v.directory,'review-request-'+i+'.json'),output=path.join(v.directory,'visual-review-'+i+'.png');fs.writeFileSync(input,JSON.stringify({...req,context}));
-          await this.process(this.options.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(this.root,'studio/preview_frame_edit.py'),input,output],v,false);req.review_images.push({context,path:output});
+          await this.process(this.options.python||pythonExecutable(this.root),[path.join(this.root,'studio/preview_frame_edit.py'),input,output],v,false);req.review_images.push({context,path:output});
         }
         fs.writeFileSync(path.join(v.directory,'request.json'),JSON.stringify(req,null,2));
       }
@@ -242,7 +243,7 @@ export class FrameStudio{
       const config=path.resolve(this.root,result.config_path);if(!inside(v.directory,config))throw new Error('Frame configuration escaped its version directory.');
       const concept=req.design_process?frameConcept(v.directory,req.candidate?.target):{};
       this.store.run('UPDATE frame_versions SET progress=? WHERE id=?','Validating every required frame template',v.id);this.notify();
-      const output=await this.process(this.options.python||process.env.CARDFORGE_PYTHON||'python3',[path.join(this.root,'studio/verify_template.py'),config,v.directory,path.join(v.directory,'request.json'),'--final'],v,false);
+      const output=await this.process(this.options.python||pythonExecutable(this.root),[path.join(this.root,'studio/verify_template.py'),config,v.directory,path.join(v.directory,'request.json'),'--final'],v,false);
       const checked=JSON.parse(output.trim().split('\n').at(-1));if(!checked.valid||FRAME_LAYOUTS.some(kind=>!checked.layouts.includes(kind)))throw new Error('The set does not cover all required templates.');
       this.store.transaction(()=>{
         this.store.run("UPDATE frame_versions SET status='ready',config_path=?,proof_path=?,finished_at=?,error=NULL,progress=?,concept=? WHERE id=?",config,checked.proof_path,now(),checked.design_review?.warnings?.length?'Passed with notes: '+checked.design_review.warnings.join(' '):'All required templates passed',JSON.stringify({...concept,review:checked.design_review||null}),v.id);

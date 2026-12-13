@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 function harness(refresh){
  const context=vm.createContext({document:{addEventListener(){}},window:{addEventListener(){}},console,URL,Set,Map,Date});
- const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\n/gm,'');
+ const source=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/boot\(\);\s*$/,'').replace(/^import .*;\r?\n/gm,'');
  vm.runInContext(source+'\nglobalThis.start=createLiveUpdates;',context);
  let now=0,next=0;const timers=new Map(),handlers=new Map(),visibility=new Map();
  const clock={setTimeout(fn,delay){const id=++next;timers.set(id,{fn,time:now+delay});return id;},clearTimeout(id){timers.delete(id);},setInterval(fn,delay){const id=++next;timers.set(id,{fn,time:now+delay,repeat:delay});return id;},clearInterval(id){timers.delete(id);}};

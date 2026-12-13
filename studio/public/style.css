@@ -195,3 +195,84 @@ button.connection-pill{padding:7px 11px;border-radius:20px;background:#f6e6dc;co
 
 @media(max-width:650px){.deck-frame-preview{grid-template-columns:1fr;gap:24px}.frame-preview-tile{width:100%;max-width:400px;justify-self:center}}
 #upload-art-form{display:grid;gap:12px}#upload-art-form>label{display:grid;gap:6px}.upload-art-preview{display:block;max-width:100%;max-height:260px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#20352b;margin:0 auto}.upload-art-mode{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:4px 0}.upload-art-mode legend{padding:0 6px;font-weight:600}.upload-art-mode .field-hint{margin:2px 0 10px 26px}
+
+/* Print & Cut uses the existing Print & Export dialog. */
+.cut-mode-picker{margin:12px 0}
+#print-form [hidden]{display:none!important}
+.cut-options{margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.cut-options legend{font-weight:700;padding:0 5px}
+.cut-options details{margin:14px 0}
+.cut-options details>summary{cursor:pointer;margin-bottom:9px}
+.cut-options .checkbox-label{margin:8px 0}
+.cut-steps,.cut-queue{padding-left:24px;line-height:1.6}
+.cut-queue li{border-top:1px solid var(--line);padding:8px 0}
+.cut-queue .button,.cut-options [data-cut-batches] .button{margin:4px 6px 4px 0}
+.print-sheet.cut-proof{height:263px;width:min(42vw,210px)}
+.cut-proof .cut-bounds,.cut-proof .cut-printable{fill:none;stroke:#74936b;stroke-dasharray:2 1}
+.cut-proof .cut-printable{stroke:#959595;stroke-dasharray:1 1}
+.cut-proof .cut-exclusion{fill:#efd4c7;stroke:#ba8269}
+.cut-proof .cut-bleed{fill:#e4eae1;stroke:#9aa995}
+.cut-proof .cut-trim{fill:none;stroke:#204e42;stroke-width:.6;stroke-dasharray:2 1}
+.cut-proof .cut-mark{fill:#000;stroke:none}
+
+.cut-mode-picker{grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:end}
+.cut-mode-picker>label.checkbox-label{flex-direction:row;align-items:center;min-height:32px}
+.cut-mode-picker input[type=checkbox]{width:auto}
+.cut-options [name=cut_positions]{width:100%}
+
+.modal.wide.cut-workspace{width:min(1120px,calc(100vw - 32px));max-width:none}
+#print-form.cut-active{display:grid;grid-template-columns:minmax(245px,340px) minmax(0,1fr);gap:14px 24px;align-items:start}
+.cut-active>*{grid-column:1;min-width:0}
+.cut-active>.form-intro{grid-column:1/-1;margin-block:0}
+.cut-active>.cut-mode-picker{grid-column:1;grid-template-columns:1fr;margin-block:0}
+.cut-active>.form-actions{justify-content:flex-start}
+.cut-active>.form-actions [data-action="print-preview"]{display:none}
+.cut-active>#print-preview{grid-column:2;grid-row:2/span 12;position:sticky;top:0;align-self:start}
+.cut-active>.print-settings-grid:empty{display:none}
+.cut-active .cut-options{margin:0;border-radius:12px;background:var(--white)}
+.cut-everyday,.cut-setup [data-cut-step-panel]{display:grid;gap:10px}
+.cut-everyday>label,.cut-options [data-cut-step-panel]>label{display:grid;gap:5px;font-size:12px;font-weight:600}
+.cut-everyday select,.cut-setup select,.cut-setup input:not([type=checkbox]),.cut-preview-footer select{padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--white);max-width:100%}
+.cut-readiness{border:1px solid var(--line);border-radius:7px;padding:8px 10px;margin:2px 0;color:var(--muted);font-size:12px}
+.cut-options details{border-top:1px solid var(--line);padding-top:10px}
+.cut-options details>summary{font-size:12px;font-weight:700}
+.cut-setup p,.cut-step-nav{font-size:12px;color:var(--muted);line-height:1.5}
+.cut-step-nav,.cut-preview-tools,.cut-overlay-tools,.cut-sheet-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.cut-step-nav{justify-content:space-between;margin-top:12px}
+.cut-active #print-preview.cut-preview-pane{display:grid;gap:10px;background:#eaf0e8;padding:12px;border:1px solid #d4ded2;border-radius:13px}
+.cut-preview-head{display:flex;gap:10px;justify-content:space-between;align-items:start;flex-wrap:wrap}
+.cut-preview-head h3{font-size:17px;margin:0 0 4px}
+.cut-preview-status{font-size:12px;margin:0;color:#315542;line-height:1.45}
+.cut-sheet-viewport{display:grid;justify-items:center;align-items:start;overflow:auto;padding:12px;background:#dce6df;border-radius:8px;max-height:min(64vh,620px)}
+.cut-sheet-viewport svg.print-sheet.cut-proof{height:auto;width:min(100%,400px);max-width:none;display:block;box-shadow:0 4px 16px #152b2631}
+.cut-sheet-viewport.zoom-1 svg.print-sheet.cut-proof{width:560px}
+.cut-sheet-viewport.zoom-2 svg.print-sheet.cut-proof{width:760px}
+.cut-proof.hide-bleed .cut-bleed,.cut-proof.hide-zones .cut-exclusion,.cut-proof.hide-zones .cut-bounds,.cut-proof.hide-zones .cut-printable,
+.cut-proof.hide-art image,.cut-proof.hide-trim .cut-trim{display:none}
+.cut-proof .cut-trim{stroke-width:.35;stroke-dasharray:1.3 .6}
+.cut-overlay-tools,.cut-preview-footer,.cut-sheet-actions{font-size:12px}
+.cut-overlay-tools label{display:flex;align-items:center;gap:3px}
+.cut-overlay-tools input[type=checkbox]{width:auto}
+.cut-preview-footer{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px}
+.cut-preview-footer p{margin:2px 0;flex-basis:100%;color:var(--muted)}
+.cut-preview-expanded>#print-preview{position:fixed;inset:12px;z-index:12;overflow:auto}
+.cut-preview-expanded .cut-sheet-viewport{max-height:none}
+.cut-preview-expanded .cut-sheet-viewport.fit svg.print-sheet.cut-proof{width:min(100%,53vh)}
+.cut-queue{margin-block:8px;list-style:none;padding:0}
+.cut-queue details{border:0;margin:0}
+.cut-sheet-actions a{padding:6px 8px;color:var(--teal);text-decoration:underline}
+@media(max-width:760px){
+  #print-form.cut-active{display:flex;flex-direction:column;align-items:stretch}
+  .cut-active>#print-preview{position:static;order:1}
+  .cut-active>#print-download,.cut-active>.form-actions{order:2}
+  .cut-active.cut-preview-expanded>#print-preview{position:fixed}
+}
+.production-settings-page{display:grid;gap:18px;min-width:0}
+.production-settings-page header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.production-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start}
+.production-settings-grid section,.calibration-artifact{display:grid;gap:10px;min-width:0}
+.production-settings-page h1,.production-settings-page h2,.production-settings-page h3,.production-settings-page p{margin:0}
+.production-settings-page .compact-panel{padding:16px}
+.calibration-artifact iframe{width:100%;min-height:420px;border:1px solid var(--line);border-radius:8px}
+.calibration-pages div,.calibration-history-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-block:5px}
+.cut-sheet-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}

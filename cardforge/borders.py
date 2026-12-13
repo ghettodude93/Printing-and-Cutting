@@ -145,7 +145,7 @@ def finish(image, settings, report=None, card=None, official=False):
 
 
 def main():
-    request = json.loads(Path(sys.argv[1]).read_text())
+    request = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
     source, destination = Path(request['source']), Path(request['destination'])
     with Image.open(source) as original:
         original.load()

@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {id,now} from './store.mjs';
 import {resolveBorder} from './borders.mjs';
-import {printingFaces} from './official-printings.mjs';
+import {allowedOfficialPrinting,legacyDualLand,officialSetFilter,printingFaces} from './official-printings.mjs';
 
 // A tray item owns a frozen image, so switching or deleting its source deck
 // cannot silently change a pending print selection.
@@ -28,8 +28,20 @@ export class PrintStudio {
  }
  async search({query='',page=1}={}){
   if(typeof query!=='string'||!query.trim()||query.length>500)throw Error('Enter a Magic card name or Scryfall search.');page=Number(page);if(!Number.isInteger(page)||page<1||page>100)throw Error('Invalid printing page.');
-  try{const result=await this.official.api('/cards/search?'+new URLSearchParams({q:query.trim(),unique:'prints',order:'name',page:String(page)}));for(const card of result.data||[])this.official.save(card);return {page,total:result.total_cards,has_more:!!result.has_more,cards:(result.data||[]).filter(card=>printingFaces(card).length).map(card=>this.official.describe(card))};}
-  catch(error){if(error.scryfall_status===404)return {page,total:0,has_more:false,cards:[]};throw error;}
+  const term=query.trim(),name=term.replace(/^!?"|"$/g,''),legacy=legacyDualLand(name);
+  const q=(legacy?'!"'+term.replace(/["!]/g,'')+'" set:olgc':'('+term+')')+' '+officialSetFilter;
+  try{
+   const result=await this.official.api('/cards/search?'+new URLSearchParams({q,unique:'prints',order:'name',page:String(page),...(legacy&&{include_extras:'true'})}));
+   const cards=(result.data||[]).filter(card=>allowedOfficialPrinting(card)&&printingFaces(card).length);
+   for(const card of cards)this.official.save(card);
+   return {page,total:result.total_cards,has_more:!!result.has_more,cards:cards.map(card=>this.official.describe(card))};
+  }
+  catch(error){
+   if(error.scryfall_status!==404)throw error;
+   const cards=page===1&&!legacy&&/^[\p{L}\p{N} ',.\-]+$/u.test(name)&&!/\bor\b/i.test(name)?
+    await this.official.exclusivePrintings(`!"${name}"`):[];
+   return {page,total:cards.length,has_more:false,cards:cards.map(card=>this.official.describe(card))};
+  }
  }
  async importImages({name,front,back=null,bleed_mm=0}={}){
   if(typeof name!=='string'||!name.trim()||name.length>180)throw Error('Name the imported card.');bleed_mm=Number(bleed_mm);if(!Number.isFinite(bleed_mm)||bleed_mm<0||bleed_mm>5)throw Error('Existing bleed must be between 0 and 5 mm per edge.');

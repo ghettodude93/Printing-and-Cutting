@@ -1,3 +1,4 @@
+import {pythonExecutable as testPython} from '../python-runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';
@@ -6,7 +7,7 @@ const root=fileURLToPath(new URL('../../',import.meta.url)),fixture=path.join(ro
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<500;i++){const value=fn();if(value)return value;await delay(30);}throw new Error('Extraction did not finish');}
 function setup(t){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'art-styles-test-')),store=new Store(directory,{recover:false}),queue=new JobQueue(store,root,{binary:fixture}),styles=new ArtStyles(store,root,queue,()=>{},{binary:fixture,retryBaseMs:20});queue.setPaused(true);queue.styleSnapshot=(deck,dest,previous)=>styles.resolveDeck(deck,dest,previous);t.after(async()=>{styles.close();queue.close();while(styles.active||queue.active)await delay(20);store.close();fs.rmSync(directory,{recursive:true,force:true});});return {directory,store,queue,styles};}
-const image=()=> 'data:image/png;base64,'+execFileSync('python3',['-c','from PIL import Image; import sys; Image.new("RGB",(128,160),(70,105,90)).save(sys.stdout.buffer,format="PNG")']).toString('base64');
+const image=()=> 'data:image/png;base64,'+execFileSync(testPython(),['-c','from PIL import Image; import sys; Image.new("RGB",(128,160),(70,105,90)).save(sys.stdout.buffer,format="PNG")']).toString('base64');
 const finished=async(styles,id)=>until(()=>{const j=styles.job(id);return ['succeeded','failed'].includes(j.status)&&j;});
 
 test('reusable Styles pin revisions, preserve custom prompts and freeze card-job snapshots',async t=>{

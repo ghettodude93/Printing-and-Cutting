@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 request_path=Path(sys.argv[1]).resolve();directory=request_path.parent
-request=json.loads(request_path.read_text());upload=request['uploaded_art']
+request=json.loads(request_path.read_text(encoding='utf-8'));upload=request['uploaded_art']
 card=copy.deepcopy(request['current_base']);base_dir=Path(request['current_base_dir']).resolve()
 library=Path(request['library_root']).resolve()
 faces=card.get('faces',[card])
